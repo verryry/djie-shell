@@ -100,11 +100,18 @@ internal sealed class HostsPage : PageBase
             var groups = hosts.GroupBy(h => string.IsNullOrWhiteSpace(h.Group) ? "" : h.Group!)
                 .OrderBy(g => g.Key == "" ? 1 : 0).ThenBy(g => g.Key, StringComparer.OrdinalIgnoreCase);
             int n = 0;
+            var collapsed = CollapsedGroups();
             foreach (var g in groups)
             {
-                var title = Ui.Row(8, Ui.Caps(g.Key == "" ? "Hosts" : L.Msg(g.Key)), Ui.Pill(g.Count().ToString()));
+                // Saat mencari, semua grup dibuka supaya hasil tidak tersembunyi
+                var shut = _query.Trim().Length == 0 && collapsed.Contains(g.Key == "" ? "\u0001" : g.Key);
+                var key = g.Key;
+                var title = Ui.Plain(Ui.Row(8, Ui.Icon(shut ? G.ChevronRight : G.ChevronDown, 9, Theme.Text3), Ui.Caps(g.Key == "" ? "Hosts" : L.Msg(g.Key)), Ui.Pill(g.Count().ToString())),
+                    () => ToggleGroup(key), new Thickness(4, 2, 6, 2));
+                ToolTipService.SetToolTip(title, shut ? (L10n.English ? "Expand" : "Buka") : (L10n.English ? "Collapse" : "Tutup"));
                 var line = new Border { Height = 1, Background = Theme.Ink(0.07), VerticalAlignment = VerticalAlignment.Center };
                 var head = Ui.Columns("Auto,*", 10, title, line);
+                if (shut) { _groups.Children.Add(head); continue; }
                 UIElement items;
                 if (IsGrid)
                 {
@@ -125,6 +132,19 @@ internal sealed class HostsPage : PageBase
             }
         }
         RenderSelectionBar(hosts);
+    }
+
+    private static System.Collections.Generic.HashSet<string> CollapsedGroups() =>
+        new((Settings.Str(Settings.CollapsedHostGroups) ?? "").Split('\n', StringSplitOptions.RemoveEmptyEntries));
+
+    private void ToggleGroup(string key)
+    {
+        var set = CollapsedGroups();
+        // Grup tanpa nama ("") disimpan sebagai "\u0001" agar tidak hilang saat split
+        var k = key == "" ? "\u0001" : key;
+        if (!set.Remove(k)) set.Add(k);
+        Settings.Set(Settings.CollapsedHostGroups, string.Join('\n', set));
+        Render();
     }
 
     private static bool CtrlDown() =>
