@@ -150,7 +150,7 @@ internal static class GoogleAuth
 /// <summary>Refresh token Google di Windows Credential Manager; access token hanya di memori.</summary>
 internal static class GoogleTokens
 {
-    private const string Target = "DjieShell/google-refresh-token";
+    private const string Target = Config.CredPrefix + "google-refresh-token";
     private static string? _access;
     private static DateTime _expiry = DateTime.MinValue;
 
@@ -197,7 +197,7 @@ internal static class GoogleTokens
 /// <summary>Akses vault.djie di appDataFolder Google Drive (folder tersembunyi khusus app).</summary>
 internal static class DriveClient
 {
-    public const string FileName = "vault.djie";
+    public const string FileName = Config.DriveVault;
     public sealed record RemoteFile(string Id);
 
     public static async Task<RemoteFile?> Find()
@@ -249,7 +249,7 @@ internal static class DriveClient
 /// <summary>Buka vault dengan Windows Hello: kunci vault di Credential Manager, dibaca setelah verifikasi Hello.</summary>
 internal static class HelloUnlock
 {
-    private const string Target = "DjieShell/vault-key";
+    private const string Target = Config.CredPrefix + "vault-key";
 
     public static bool HasStoredKey => CredentialStore.Read(Target) != null;
 
@@ -274,7 +274,7 @@ internal static class HelloUnlock
     }
 }
 
-internal sealed record AvailableUpdate(string Version, string Notes, string Page, string? Download, long Size = 0);
+internal sealed record AvailableUpdate(string Version, string Notes, string Page, string? Download, long Size = 0, string? Sha256 = null);
 
 internal static class UpdateChecker
 {
@@ -292,7 +292,10 @@ internal static class UpdateChecker
 
     public static async Task<AvailableUpdate?> Check()
     {
-        var req = new HttpRequestMessage(HttpMethod.Get, "https://api.github.com/repos/masadjie/djie-shell/releases/latest");
+#if DEBUG
+        return null; // build dev tidak pernah memperbarui diri ke installer production
+#endif
+        var req = new HttpRequestMessage(HttpMethod.Get, $"https://api.github.com/repos/{Config.Repo}/releases/latest");
         req.Headers.Accept.ParseAdd("application/vnd.github+json");
         req.Headers.UserAgent.ParseAdd("DjieShell-Windows");
         var resp = await GoogleAuth.Http.SendAsync(req);
@@ -304,7 +307,7 @@ internal static class UpdateChecker
         // Installer sesuai arsitektur Windows ini (bukan proses): PC ARM → arm64, selain itu x64.
         // Dulu diambil installer Windows pertama, yang menurut abjad selalu arm64 (issue #1).
         var arch = RuntimeInformation.OSArchitecture == Architecture.Arm64 ? "arm64" : "x64";
-        string? dl = null; long size = 0;
+        string? dl = null, sha = null; long size = 0;
         foreach (var a in r.GetProperty("assets").EnumerateArray())
         {
             var name = a.GetProperty("name").GetString() ?? "";
@@ -312,10 +315,14 @@ internal static class UpdateChecker
             if (!name.Contains($"-Windows-{arch}-", StringComparison.OrdinalIgnoreCase)) continue;
             dl = a.GetProperty("browser_download_url").GetString();
             size = a.TryGetProperty("size", out var sz) ? sz.GetInt64() : 0;
+            // GitHub menghitung SHA-256 tiap aset rilis: "sha256:<hex>"
+            if (a.TryGetProperty("digest", out var dg) && dg.GetString() is { } d && d.StartsWith("sha256:")) sha = d[7..];
             break;
         }
+        // Hanya installer dari rilis repo ini sendiri yang boleh diunduh.
+        if (dl != null && !dl.StartsWith($"https://github.com/{Config.Repo}/releases/download/", StringComparison.OrdinalIgnoreCase)) dl = null;
         return new AvailableUpdate(tag.TrimStart('v', 'V'), r.TryGetProperty("body", out var b) ? b.GetString() ?? "" : "",
-            r.GetProperty("html_url").GetString() ?? Config.Releases, dl, size);
+            r.GetProperty("html_url").GetString() ?? Config.Releases, dl, size, sha);
     }
 
     /// <summary>Unduh installer ke folder sementara (dengan progres 0–1), lalu jalankan dalam mode sunyi.
@@ -323,6 +330,8 @@ internal static class UpdateChecker
     public static async Task Install(AvailableUpdate u, IProgress<double> progress, CancellationToken ct)
     {
         if (u.Download == null) throw new InvalidOperationException(L.T("Installer untuk PC ini tidak ditemukan di rilis"));
+        if (u.Sha256 == null) throw new InvalidOperationException(L.T("Rilis tidak menyertakan hash installer, update dibatalkan"));
+        using var hash = System.Security.Cryptography.IncrementalHash.CreateHash(System.Security.Cryptography.HashAlgorithmName.SHA256);
         var dir = Path.Combine(Path.GetTempPath(), "DjieShell-Update");
         Directory.CreateDirectory(dir);
         var file = Path.Combine(dir, Path.GetFileName(new Uri(u.Download).LocalPath));
@@ -337,10 +346,16 @@ internal static class UpdateChecker
             while ((n = await src.ReadAsync(buf, ct)) > 0)
             {
                 await dst.WriteAsync(buf.AsMemory(0, n), ct);
+                hash.AppendData(buf, 0, n);
                 done += n;
                 if (total > 0) progress.Report((double)done / total);
             }
             if (u.Size > 0 && done != u.Size) throw new IOException(L.T("Unduhan installer tidak lengkap, coba lagi"));
+        }
+        if (!Convert.ToHexString(hash.GetHashAndReset()).Equals(u.Sha256, StringComparison.OrdinalIgnoreCase))
+        {
+            File.Delete(file);
+            throw new IOException(L.T("Hash installer tidak cocok, update dibatalkan"));
         }
         Process.Start(new ProcessStartInfo(file, "/SILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS") { UseShellExecute = true });
     }

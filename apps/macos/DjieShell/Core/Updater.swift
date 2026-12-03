@@ -28,7 +28,7 @@ struct AvailableUpdate: Equatable {
 }
 
 enum UpdateChecker {
-    private static let api = URL(string: "https://api.github.com/repos/masadjie/djie-shell/releases/latest")!
+    private static let api = URL(string: "https://api.github.com/repos/verryry/djie-shell/releases/latest")!
 
     static func check() async throws -> AvailableUpdate? {
         var req = URLRequest(url: api)

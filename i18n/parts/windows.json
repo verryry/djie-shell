@@ -859,6 +859,8 @@
  "Salin link": "Copy link",
  "Installer untuk PC ini tidak ditemukan di rilis": "No installer for this PC was found in the release",
  "Unduhan installer tidak lengkap, coba lagi": "The installer download is incomplete, please try again",
+ "Rilis tidak menyertakan hash installer, update dibatalkan": "The release has no installer hash, update cancelled",
+ "Hash installer tidak cocok, update dibatalkan": "The installer hash does not match, update cancelled",
  "Update Djie Shell {}?": "Update Djie Shell to {}?",
  "Djie Shell akan ditutup sebentar untuk memasang versi baru, lalu dibuka lagi. Sesi terminal yang terbuka akan terputus.": "Djie Shell will close for a moment to install the new version, then open again. Open terminal sessions will be disconnected.",
  "Update sekarang": "Update now",

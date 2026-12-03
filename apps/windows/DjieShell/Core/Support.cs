@@ -17,7 +17,21 @@ internal static class Config
     public const string Website = "https://masadjie.github.io/djie-shell/";
     public const string GitHub = "https://github.com/masadjie/djie-shell";
     public const string Issues = "https://github.com/masadjie/djie-shell/issues";
-    public const string Releases = "https://github.com/masadjie/djie-shell/releases";
+    // Build dev (Debug) memakai nama, folder data, kunci Credential Manager & file vault Drive sendiri,
+    // supaya tidak pernah menyentuh data build production yang terpasang di PC yang sama.
+#if DEBUG
+    public const string AppName = "Djie Shell Dev";
+    public const string CredPrefix = "DjieShell-Dev/";
+    public const string DriveVault = "vault-dev.djie";
+#else
+    public const string AppName = "Djie Shell";
+    public const string CredPrefix = "DjieShell/";
+    public const string DriveVault = "vault.djie";
+#endif
+
+    /// <summary>Repo GitHub sumber update (fork ini, bukan upstream).</summary>
+    public const string Repo = "verryry/djie-shell";
+    public const string Releases = "https://github.com/" + Repo + "/releases";
     public const string Privacy = "https://masadjie.github.io/djie-shell/privacy.html";
     public const string Terms = "https://masadjie.github.io/djie-shell/terms.html";
     public const string Saweria = "https://saweria.co/adjiedotapk";
@@ -27,7 +41,7 @@ internal static class Config
     {
         get
         {
-            var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Djie Shell");
+            var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), AppName);
 #if DEBUG
             if (Environment.GetEnvironmentVariable("DJIE_DATA_DIR") is { Length: > 0 } test) dir = test;
 #endif
@@ -41,7 +55,7 @@ internal static class Config
     {
         get
         {
-            var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Djie Shell");
+            var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), AppName);
 #if DEBUG
             if (Environment.GetEnvironmentVariable("DJIE_DATA_DIR") is { Length: > 0 } test) dir = Path.Combine(test, "local");
 #endif

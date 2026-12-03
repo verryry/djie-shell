@@ -40,10 +40,12 @@ impl client::Handler for Client {
 
     async fn check_server_key(&mut self, server_key: &PublicKeyOrCertificate) -> Result<bool, Self::Error> {
         let key = match server_key {
-            PublicKeyOrCertificate::PublicKey { key, .. } => key,
-            // Sertifikat host: terima (diverifikasi CA-nya oleh admin server).
-            PublicKeyOrCertificate::Certificate(_) => return Ok(true),
+            PublicKeyOrCertificate::PublicKey { key, .. } => key.clone(),
+            // Sertifikat host: CA tidak diverifikasi, jadi perlakukan kunci di dalamnya seperti kunci biasa
+            // (TOFU + tolak jika berubah) — sebelumnya diterima begitu saja, celah MITM.
+            PublicKeyOrCertificate::Certificate(cert) => russh::keys::PublicKey::from(cert.public_key().clone()),
         };
+        let key = &key;
         match russh::keys::check_known_hosts(&self.host, self.port, key) {
             Ok(true) => Ok(true),
             Ok(false) => {

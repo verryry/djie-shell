@@ -9,8 +9,8 @@
 //! conf/ logs/ run/ (pid & socket) downloads/
 //! settings.json
 //! ```
-//! Daftar unduhan bawaan bisa ditimpa `stack.json` di website (agar link yang berubah bisa diperbaiki
-//! tanpa rilis app baru).
+//! Daftar unduhan hanya dari `builtin_manifest()`: tidak ada katalog jarak jauh yang bisa mengganti
+//! biner yang diunduh & dijalankan. Link berubah → perbaiki di sini lalu rilis app baru.
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -26,7 +26,6 @@ use serde::{Deserialize, Serialize};
 use crate::sftp::TransferProgress;
 use crate::CoreError;
 
-const REMOTE_MANIFEST: &str = "https://masadjie.github.io/djie-shell/stack.json";
 const PHP_PORT: u16 = 9074;
 
 fn err(msg: impl Into<String>) -> CoreError {
@@ -284,7 +283,7 @@ impl LocalStack {
             inner.manifest.iter().find(|d| d.id == id && d.platform == platform()).cloned()
         };
         let result = async {
-            let dl = match remote_override(&id).await.or(dl) {
+            let dl = match dl {
                 Some(d) => d,
                 None => return Err(err(format!("{id} belum tersedia untuk sistem ini"))),
             };
@@ -436,13 +435,6 @@ fn mac_httpd_version() -> String {
 }
 
 // ---------- Unduh & ekstrak ----------
-
-async fn remote_override(id: &str) -> Option<Download> {
-    let client = reqwest::Client::builder().timeout(Duration::from_secs(4)).build().ok()?;
-    let body = client.get(REMOTE_MANIFEST).send().await.ok()?.bytes().await.ok()?;
-    let list: Vec<Download> = serde_json::from_slice(&body).ok()?;
-    list.into_iter().find(|d| d.id == id && d.platform == platform())
-}
 
 async fn download(url: &str, file: &Path, id: &str, progress: Arc<dyn TransferProgress>) -> Result<(), CoreError> {
     let client = reqwest::Client::builder()

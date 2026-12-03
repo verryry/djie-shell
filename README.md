@@ -248,7 +248,7 @@ apps/macos/        App macOS (SwiftUI + SwiftTerm), project dibuat dengan XcodeG
 apps/windows/      App Windows (WinUI 3 + WebView2/xterm.js + ConPTY), installer Inno Setup
 apps/linux/        App Linux beta (Rust + GTK4/libadwaita + VTE), memakai djie-core langsung
 scripts/           Build core, installer Windows, tes integrasi, Google Drive tiruan
-site/              Website (GitHub Pages), halaman Gabung tim, katalog unduhan Server Lokal (stack.json)
+site/              Website (GitHub Pages), halaman Gabung tim
 promo/             Video promo & video update (Remotion)
 ```
 

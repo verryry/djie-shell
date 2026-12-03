@@ -10,7 +10,7 @@ internal enum AutoLockMode { Never, Idle15, Sleep, Launch }
 internal static class AutoLock
 {
     public const string SettingKey = "vault.autoLock";
-    private const string Target = "DjieShell/vault-key-auto";
+    private const string Target = Config.CredPrefix + "vault-key-auto";
 
     public static AutoLockMode Mode
     {
