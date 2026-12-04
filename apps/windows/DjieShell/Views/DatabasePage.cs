@@ -390,10 +390,20 @@ internal sealed class DatabasePage : PageBase
             Ui.Text(pageNo, 12, fg: Theme.Text2).With(x => x.Margin = new Thickness(8, 0, 8, 0)),
             Nav(G.NextPage, L.T("Berikutnya"), hasNext, () => ws.GoToPage(ws.Offset + size)),
             Nav(G.Last, L.T("Halaman terakhir"), hasNext && total != null, () => ws.GoToPage(lastOffset)));
-        var bar = Ui.Columns("*,Auto,Auto", 10, info, sizeBox, pager);
+        // Edit sel ala Navicat: hanya tabel (bukan view) yang primary key-nya ada di hasil
+        var editable = ws.EditableKind && ws.KeyColumns.Length > 0 && ws.KeyColumns.All(k => page.Columns.Contains(k));
+        var readOnly = !editable && ws.EditableKind && ws.Structure != null ? L.T("Tabel tanpa primary key — hanya baca") : null;
+        var navs = pager.Children.OfType<Button>().Select(b => (b, b.IsEnabled)).ToList();
+        var (editInfo, cancelBtn, saveBtn, EditsChanged) = EditControls(ws, ws.Edits, editable, readOnly ?? "", ws.SaveEdits, n =>
+        {
+            // Pindah halaman/ukuran memuat ulang data dan membuang perubahan: kunci dulu sampai disimpan/batal
+            sizeBox.IsEnabled = n == 0;
+            foreach (var (b, en) in navs) b.IsEnabled = en && n == 0;
+        });
+        var bar = Ui.Columns("*,Auto,Auto,Auto,Auto,Auto", 10, info, editInfo, cancelBtn, saveBtn, sizeBox, pager);
         UIElement grid = page.Rows.Length == 0 && page.Columns.Length > 0 && ws.IsFiltered
             ? Ui.Secondary(L.T("Tidak ada baris yang cocok"), 13).With(x => { x.HorizontalAlignment = HorizontalAlignment.Center; x.VerticalAlignment = VerticalAlignment.Center; })
-            : new ResultGrid(page, ws.Offset);
+            : new ResultGrid(page, ws.Offset, edits: editable ? ws.Edits : null, editsChanged: EditsChanged, readOnlyReason: readOnly);
         return ws.Conn.Engine.IsSql()
             ? Ui.Rows("Auto,Auto,*", 10, BrowseBar(ws), bar, grid)
             : Ui.Rows("Auto,*", 10, bar, grid);
@@ -478,6 +488,32 @@ internal sealed class DatabasePage : PageBase
         _ => f.NeedsValue ? "" : "—",
     };
 
+    /// <summary>Info "N perubahan" + Batal + Simpan (Ctrl+S) untuk grid yang bisa diedit. Panggil fungsi yang dikembalikan saat isi edits berubah.</summary>
+    private (TextBlock Info, Button Cancel, Button Save, Action Changed) EditControls(DbWorkspace ws, Dictionary<(int Row, int Col), string?> edits,
+        bool editable, string readOnly, Func<Task> save, Action<int>? extra = null)
+    {
+        var info = Ui.Text("", 12.5, fg: Theme.Text2).With(t => { t.TextTrimming = TextTrimming.CharacterEllipsis; t.MaxWidth = 420; });
+        var cancel = Ui.Secondary(L.T("Batal"), null, () => { edits.Clear(); RenderWorkspace(); });
+        var saveBtn = Ui.Primary(L.T("Simpan"), G.Save, () => _ = save());
+        ToolTipService.SetToolTip(saveBtn, "Ctrl+S");
+        var key = new Microsoft.UI.Xaml.Input.KeyboardAccelerator { Key = Windows.System.VirtualKey.S, Modifiers = Windows.System.VirtualKeyModifiers.Control };
+        key.Invoked += (s, e) => { e.Handled = true; _ = save(); };
+        saveBtn.KeyboardAccelerators.Add(key);
+        saveBtn.KeyboardAcceleratorPlacementMode = Microsoft.UI.Xaml.Input.KeyboardAcceleratorPlacementMode.Hidden;
+        if (!editable) ToolTipService.SetToolTip(info, readOnly);
+        void Changed()
+        {
+            var n = edits.Count;
+            info.Text = !editable ? readOnly : n == 0 ? L.T("Klik dua kali sel untuk mengubah") : L.T("{} perubahan belum disimpan", n);
+            info.Foreground = n > 0 ? Theme.Brush("#F59E0B") : Theme.Text2;
+            cancel.Visibility = saveBtn.Visibility = n > 0 ? Visibility.Visible : Visibility.Collapsed;
+            saveBtn.IsEnabled = n > 0 && !ws.Running;
+            extra?.Invoke(n);
+        }
+        Changed();
+        return (info, cancel, saveBtn, Changed);
+    }
+
     private UIElement Sql(DbWorkspace ws)
     {
         var box = new TextBox
@@ -486,9 +522,15 @@ internal sealed class DatabasePage : PageBase
             FontFamily = Theme.MonoFont, FontSize = 13, Height = 130, IsSpellCheckEnabled = false
         };
         box.TextChanged += (_, _) => ws.Query = box.Text;
-        var run = new Microsoft.UI.Xaml.Input.KeyboardAccelerator { Key = Windows.System.VirtualKey.Enter, Modifiers = Windows.System.VirtualKeyModifiers.Control };
-        run.Invoked += (s, e) => { e.Handled = true; _ = ws.Run(); };
-        box.KeyboardAccelerators.Add(run);
+        // Ctrl+Enter / F5 / Ctrl+R menjalankan; bila ada teks yang diblok, hanya bagian itu yang dijalankan
+        void RunNow() { if (!ws.Running && ws.ResultEdits.Count == 0) _ = ws.Run(box.SelectionLength > 0 ? box.SelectedText : null); }
+        foreach (var (key, mod) in new[] { (Windows.System.VirtualKey.Enter, Windows.System.VirtualKeyModifiers.Control), (Windows.System.VirtualKey.F5, Windows.System.VirtualKeyModifiers.None), (Windows.System.VirtualKey.R, Windows.System.VirtualKeyModifiers.Control) })
+        {
+            var run = new Microsoft.UI.Xaml.Input.KeyboardAccelerator { Key = key, Modifiers = mod };
+            run.Invoked += (_, e) => { e.Handled = true; RunNow(); };
+            box.KeyboardAccelerators.Add(run);
+        }
+        box.KeyboardAcceleratorPlacementMode = Microsoft.UI.Xaml.Input.KeyboardAcceleratorPlacementMode.Hidden;
         if (ws.Conn.Engine is not (DbEngine.Redis or DbEngine.Mongodb)) SqlAutocomplete.Attach(box, ws);
         _sqlBox = box;
         var hist = new DropDownButton { Content = Ui.Row(6, Ui.Icon(G.History, 12), Ui.Text(L.T("Riwayat"), 12.5)), IsEnabled = ws.History.Count > 0 };
@@ -500,15 +542,21 @@ internal sealed class DatabasePage : PageBase
             hf.Items.Add(i);
         }
         hist.Flyout = hf;
-        var runBtn = Ui.Primary(L.T("Jalankan"), G.Play, () => _ = ws.Run());
-        ToolTipService.SetToolTip(runBtn, "Ctrl+Enter");
+        var runBtn = Ui.Primary(L.T("Jalankan"), G.Play, RunNow);
+        ToolTipService.SetToolTip(runBtn, L.T("Ctrl+Enter / F5 / Ctrl+R — teks yang diblok saja bila ada"));
         runBtn.IsEnabled = !ws.Running;
         UIElement status = ws.Result is { } r
             ? Ui.Row(6, Ui.Text(r.Columns.Length == 0 ? (r.Affected is { } a ? L.T("{} baris terpengaruh", a) : L.T("Selesai")) : (L10n.English ? r.Rows.Length.ToString("N0") + " rows" : L.T("{} baris", r.Rows.Length.ToString("N0"))) + (r.Truncated ? " " + L.T("(dipotong)") : ""), 12.5, FontWeights.Medium),
                 Ui.Text($"· {r.ElapsedMs} ms", 12, fg: Theme.Text2))
             : Ui.Text(L.T("Tulis query lalu tekan Jalankan"), 12, fg: Theme.Text2);
-        var bar = Ui.Columns("*,Auto,Auto", 8, status, hist, runBtn);
-        UIElement result = ws.Result is { } res ? new ResultGrid(res) : new Border();
+        // Edit hasil: hanya SELECT kolom dari satu tabel ber-primary key (lihat DbWorkspace.DetectResultSource)
+        var editable = ws.ResultTable != null;
+        var (editInfo, cancelBtn, saveBtn, editsChanged) = EditControls(ws, ws.ResultEdits, editable, ws.ResultReadOnlyReason ?? "", ws.SaveResultEdits,
+            n => runBtn.IsEnabled = n == 0 && !ws.Running); // menjalankan ulang membuang perubahan
+        var bar = Ui.Columns("*,Auto,Auto,Auto,Auto,Auto", 8, status, editInfo, cancelBtn, saveBtn, hist, runBtn);
+        UIElement result = ws.Result is { } res
+            ? new ResultGrid(res, edits: editable ? ws.ResultEdits : null, editsChanged: editsChanged, readOnlyReason: editable ? null : ws.ResultReadOnlyReason)
+            : new Border();
         return Ui.Rows("Auto,Auto,*", 10, box, bar, result);
     }
 

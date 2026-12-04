@@ -22,7 +22,9 @@ internal sealed class ResultGrid : Grid
 {
     private const double RowHeight = 28;
 
-    public ResultGrid(QueryResult r, ulong rowOffset = 0, string? highlightColumn = null, bool translateHeaders = false)
+    /// <param name="edits">Jika diisi, sel bisa diedit (klik dua kali): perubahan ditulis ke sini, lalu <paramref name="editsChanged"/> dipanggil.</param>
+    public ResultGrid(QueryResult r, ulong rowOffset = 0, string? highlightColumn = null, bool translateHeaders = false,
+        Dictionary<(int Row, int Col), string?>? edits = null, Action? editsChanged = null, string? readOnlyReason = null)
     {
         var cols = r.Columns;
         var widths = new double[cols.Length];
@@ -52,35 +54,93 @@ internal sealed class ResultGrid : Grid
             var row = r.Rows[i];
             var p = new StackPanel { Orientation = Orientation.Horizontal, Height = RowHeight, Background = i % 2 == 1 ? Theme.Ink(0.025) : new SolidColorBrush(Microsoft.UI.Colors.Transparent) };
             p.Children.Add(Cell((rowOffset + (ulong)i + 1).ToString(), numWidth, Theme.Text3, null, right: true, mono: true));
-            for (int c = 0; c < cols.Length; c++)
-            {
-                var v = c < row.Length ? row[c] : null;
-                FrameworkElement cell;
-                if (cols[c] == highlightColumn && v is { Length: > 0 })
-                {
-                    var color = v.StartsWith("PRI") ? "#F59E0B" : v.StartsWith("UNI") ? Theme.Accent3 : Theme.Accent2;
-                    var label = v.StartsWith("PRI") ? "PRIMARY" : v.StartsWith("UNI") ? "UNIQUE" : "INDEX";
-                    cell = new Border { Width = widths[c], Padding = new Thickness(8, 0, 8, 0), Child = Ui.Badge(label, color).With(b => b.HorizontalAlignment = HorizontalAlignment.Left) };
-                }
-                else if (v == null)
-                    cell = Cell("NULL", widths[c], Theme.Text3, null, italic: true);
-                else
-                    cell = Cell(v.Replace('\n', ' ').Replace('\r', ' '), widths[c], Theme.Text, null, mono: true);
-                var value = v;
-                cell.Tapped += (_, _) =>
-                {
-                    if (value == null) return;
-                    Ui.CopyText(value);
-                    copied.Child = Ui.Text(L.T("Disalin: {}", value.Length > 40 ? value[..40] + "…" : value), 12);
-                    copied.Visibility = Visibility.Visible;
-                    Ui.StaggerIn(copied, 0);
-                    var stamp = value;
-                    _ = System.Threading.Tasks.Task.Delay(1400).ContinueWith(_ => copied.DispatcherQueue.TryEnqueue(() => { if (copied.Child is TextBlock t && t.Text.Contains(stamp.Length > 40 ? stamp[..40] : stamp)) copied.Visibility = Visibility.Collapsed; }));
-                };
-                if (v is { Length: > 60 }) ToolTipService.SetToolTip(cell, v.Length > 2000 ? v[..2000] + "…" : v);
-                p.Children.Add(cell);
-            }
+            for (int c = 0; c < cols.Length; c++) p.Children.Add(MakeCell(p, i, c));
             return p;
+        }
+
+        FrameworkElement MakeCell(StackPanel p, int i, int c)
+        {
+            var row = r.Rows[i];
+            var v = c < row.Length ? row[c] : null;
+            var original = v;
+            var isEdited = edits != null && edits.ContainsKey((i, c));
+            if (isEdited) v = edits![(i, c)];
+            FrameworkElement cell;
+            if (cols[c] == highlightColumn && v is { Length: > 0 })
+            {
+                var color = v.StartsWith("PRI") ? "#F59E0B" : v.StartsWith("UNI") ? Theme.Accent3 : Theme.Accent2;
+                var label = v.StartsWith("PRI") ? "PRIMARY" : v.StartsWith("UNI") ? "UNIQUE" : "INDEX";
+                cell = new Border { Width = widths[c], Padding = new Thickness(8, 0, 8, 0), Child = Ui.Badge(label, color).With(b => b.HorizontalAlignment = HorizontalAlignment.Left) };
+            }
+            else if (v == null)
+                cell = Cell("NULL", widths[c], Theme.Text3, null, italic: true);
+            else
+                cell = Cell(v.Replace('\n', ' ').Replace('\r', ' '), widths[c], Theme.Text, null, mono: true);
+            if (v is { Length: > 60 }) ToolTipService.SetToolTip(cell, v.Length > 2000 ? v[..2000] + "…" : v);
+            var value = v;
+            void Copy()
+            {
+                if (value == null) return;
+                Ui.CopyText(value);
+                copied.Child = Ui.Text(L.T("Disalin: {}", value.Length > 40 ? value[..40] + "…" : value), 12);
+                copied.Visibility = Visibility.Visible;
+                Ui.StaggerIn(copied, 0);
+                var stamp = value;
+                _ = System.Threading.Tasks.Task.Delay(1400).ContinueWith(_ => copied.DispatcherQueue.TryEnqueue(() => { if (copied.Child is TextBlock t && t.Text.Contains(stamp.Length > 40 ? stamp[..40] : stamp)) copied.Visibility = Visibility.Collapsed; }));
+            }
+            if (edits == null)
+            {
+                cell.Tapped += (_, _) => Copy();
+                var ro = new MenuFlyout();
+                ro.Items.Add(new MenuFlyoutItem { Text = L.T("Salin nilai"), IsEnabled = value != null }.With(m => m.Click += (_, _) => Copy()));
+                if (readOnlyReason != null)
+                    ro.Items.Add(new MenuFlyoutItem { Text = L.T("Ubah"), IsEnabled = false }.With(m => ToolTipService.SetToolTip(m, readOnlyReason)));
+                cell.ContextFlyout = ro;
+                return cell;
+            }
+
+            // Mode edit: klik dua kali = ubah, klik kanan = salin / NULL / kembalikan
+            var host = new Border { Child = cell, Background = isEdited ? Theme.Brush("#F59E0B", 0.22) : new SolidColorBrush(Microsoft.UI.Colors.Transparent) };
+            void Set(string? nv)
+            {
+                if (nv == original) edits.Remove((i, c)); else edits[(i, c)] = nv;
+                var idx = p.Children.IndexOf(host);
+                if (idx < 0) idx = c + 1;
+                p.Children[idx] = MakeCell(p, i, c);
+                editsChanged?.Invoke();
+            }
+            void Edit()
+            {
+                var box = new TextBox
+                {
+                    Text = value ?? "", Width = widths[c], MinHeight = 0, Height = RowHeight, Padding = new Thickness(7, 4, 7, 0),
+                    FontFamily = Theme.MonoFont, FontSize = 12, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(0),
+                };
+                var done = false;
+                void Finish(bool save)
+                {
+                    if (done) return;
+                    done = true;
+                    if (save && box.Text != (value ?? "")) Set(box.Text);
+                    else p.Children[p.Children.IndexOf(box)] = MakeCell(p, i, c);
+                }
+                box.KeyDown += (_, e) =>
+                {
+                    if (e.Key == Windows.System.VirtualKey.Enter) { e.Handled = true; Finish(true); }
+                    else if (e.Key == Windows.System.VirtualKey.Escape) { e.Handled = true; Finish(false); }
+                };
+                box.LostFocus += (_, _) => Finish(true);
+                p.Children[p.Children.IndexOf(host)] = box;
+                box.Loaded += (_, _) => { box.Focus(FocusState.Programmatic); box.SelectAll(); };
+            }
+            host.DoubleTapped += (_, _) => Edit();
+            var menu = new MenuFlyout();
+            menu.Items.Add(new MenuFlyoutItem { Text = L.T("Salin nilai"), IsEnabled = value != null }.With(m => m.Click += (_, _) => Copy()));
+            menu.Items.Add(new MenuFlyoutItem { Text = L.T("Ubah") }.With(m => m.Click += (_, _) => Edit()));
+            menu.Items.Add(new MenuFlyoutItem { Text = L.T("Jadikan NULL"), IsEnabled = value != null }.With(m => m.Click += (_, _) => Set(null)));
+            menu.Items.Add(new MenuFlyoutItem { Text = L.T("Kembalikan nilai awal"), IsEnabled = isEdited }.With(m => m.Click += (_, _) => Set(original)));
+            host.ContextFlyout = menu;
+            return host;
         }
 
         var repeater = new ItemsRepeater

@@ -343,7 +343,11 @@ internal sealed class DbWorkspace
     public async Task LoadTab()
     {
         if (SelectedTable is not { } t) return;
-        if (CurrentTab == Tab.Browse && Page == null) await LoadPage(t);
+        if (CurrentTab == Tab.Browse && Page == null)
+        {
+            await LoadPage(t);
+            if (EditableKind && Structure == null) await LoadStructure(t); // primary key untuk edit sel
+        }
         else if (CurrentTab == Tab.Structure && Structure == null) await LoadStructure(t);
         else if (CurrentTab == Tab.Search) await PrepareSearchForm(t);
     }
@@ -423,9 +427,110 @@ internal sealed class DbWorkspace
             _ => $"{f.Column} {f.Op} {f.Value}",
         }));
 
+    // MARK: Edit sel (ala Navicat)
+
+    /// <summary>Perubahan belum disimpan di halaman Telusuri: (baris, kolom) → nilai baru (null = NULL).</summary>
+    public Dictionary<(int Row, int Col), string?> Edits { get; } = [];
+
+    /// <summary>Kolom primary key dari Struktur. Kosong = tabel tidak bisa diedit (UPDATE bisa kena banyak baris).</summary>
+    public string[] KeyColumns => KeysOf(Structure);
+
+    private static string[] KeysOf(QueryResult? s) => s != null && Array.IndexOf(s.Columns, "Kunci") is var k and >= 0
+        ? s.Rows.Where(r => r.Length > k && (r[k] ?? "").StartsWith("PRI") && r[0] != null).Select(r => r[0]!).ToArray()
+        : [];
+
+    /// <summary>Engine & objek yang mendukung edit (bukan view, bukan ClickHouse/Redis/MongoDB).</summary>
+    public bool EditableKind => EngineEditable && SelectedTable is { IsView: false };
+    private bool EngineEditable => Conn.Engine.IsSql() && Conn.Engine != DbEngine.Clickhouse;
+
+    /// <summary>Simpan semua perubahan Telusuri: satu UPDATE per baris lewat primary key.</summary>
+    public async Task SaveEdits()
+    {
+        if (Page is not { } page || SelectedTable is not { } t) return;
+        if (await SaveRows(page, t, KeyColumns, Edits, Offset)) await LoadPage(t);
+    }
+
+    /// <summary>Satu UPDATE per baris yang diubah. Baris yang gagal (dan sesudahnya) tetap tersimpan sebagai perubahan.</summary>
+    private async Task<bool> SaveRows(QueryResult data, DbTable t, string[] keyCols, Dictionary<(int Row, int Col), string?> edits, ulong rowBase)
+    {
+        if (_session == null || edits.Count == 0 || Running) return false;
+        var keyIdx = keyCols.Select(k => Array.IndexOf(data.Columns, k)).ToArray();
+        if (keyIdx.Length == 0 || keyIdx.Any(i => i < 0)) { Error = L.T("Primary key tabel tidak ditemukan di hasil, perubahan tidak bisa disimpan"); Raise(); return false; }
+        Running = true; Error = null; Raise();
+        try
+        {
+            foreach (var row in edits.Keys.Select(k => k.Row).Distinct().OrderBy(r => r).ToList())
+            {
+                var changes = edits.Where(e => e.Key.Row == row).Select(e => new DbCell(data.Columns[e.Key.Col], e.Value)).ToArray();
+                var keys = keyIdx.Select(i => new DbCell(data.Columns[i], data.Rows[row][i])).ToArray();
+                var r = await _session.Run(_session.UpdateSql(t.Schema, t.Name, changes, keys));
+                if (r.Affected == 0) throw new Exception(L.T("Baris {} tidak ditemukan lagi — mungkin sudah diubah atau dihapus", rowBase + (ulong)row + 1));
+                // Baris ini sudah tersimpan: pakai nilai baru di data, supaya tetap benar bila baris berikutnya gagal
+                foreach (var k in edits.Keys.Where(k => k.Row == row).ToList()) { data.Rows[row][k.Col] = edits[k]; edits.Remove(k); }
+            }
+        }
+        catch (Exception e) { Error = Errors.Text(e); Running = false; Raise(); return false; }
+        Running = false;
+        return true;
+    }
+
+    // Edit hasil tab SQL: hanya untuk SELECT kolom polos dari satu tabel yang primary key-nya ikut terpilih
+
+    /// <summary>Perubahan belum disimpan di hasil tab SQL.</summary>
+    public Dictionary<(int Row, int Col), string?> ResultEdits { get; } = [];
+    /// <summary>Tabel asal hasil SQL bila bisa diedit; null = hanya baca (lihat <see cref="ResultReadOnlyReason"/>).</summary>
+    public DbTable? ResultTable { get; private set; }
+    public string? ResultReadOnlyReason { get; private set; }
+    private string[] _resultKeys = [];
+    private string? _resultSql;
+
+    private static readonly Regex SelectOne = new(
+        @"^\s*select\s+(?<cols>.+?)\s+from\s+(?<tbl>[\w`""\[\]\.]+)(?:\s+(?:as\s+)?(?<alias>(?!where\b|order\b|limit\b|offset\b|fetch\b)\w+))?(?<rest>(?:\s+(?:where|order|limit|offset|fetch)\b.*)?)\s*;?\s*$",
+        RegexOptions.IgnoreCase | RegexOptions.Singleline);
+    // Kolom polos saja (tanpa alias/ekspresi): nama kolom hasil = nama kolom tabel
+    private static readonly Regex PlainCol = new(@"^\s*(?:[\w`""\[\]]+\.)?(?:\*|[`""\[]?\w+[`""\]]?)\s*$");
+
+    private async Task DetectResultSource(string sql, QueryResult r)
+    {
+        ResultTable = null; _resultKeys = []; ResultReadOnlyReason = null; _resultSql = sql;
+        if (!EngineEditable || r.Columns.Length == 0) return;
+        const string why = "Hasil hanya bisa diedit untuk SELECT kolom dari satu tabel (tanpa JOIN/alias/GROUP BY) yang memuat primary key";
+        var m = SelectOne.Match(sql);
+        if (!m.Success || m.Groups["cols"].Value.Split(',').Any(c => !PlainCol.IsMatch(c))
+            || Regex.IsMatch(m.Groups["rest"].Value, @"\b(join|group|having|union|intersect|except)\b|;\s*\S", RegexOptions.IgnoreCase)
+            || Regex.IsMatch(m.Groups["cols"].Value, @"^\s*distinct\b", RegexOptions.IgnoreCase))
+        { ResultReadOnlyReason = L.T(why); return; }
+        var parts = m.Groups["tbl"].Value.Split('.').Select(x => x.Trim('`', '"', '[', ']')).ToArray();
+        var name = parts[^1];
+        var schema = parts.Length > 1 ? parts[^2] : null;
+        var db = ActiveDatabase ?? SelectedDb ?? "";
+        bool Match(DbTable t) => t.Name.Equals(name, StringComparison.OrdinalIgnoreCase) && (schema == null || t.Schema.Equals(schema, StringComparison.OrdinalIgnoreCase));
+        var table = (await SuggestTables(db)).FirstOrDefault(Match);
+        if (table == null && parts.Length > 1) table = (await SuggestTables(parts[0])).FirstOrDefault(Match);
+        if (table == null || table.IsView || _session == null) { ResultReadOnlyReason = L.T(why); return; }
+        try
+        {
+            var cols = await _session.Columns(table.Schema, table.Name);
+            var keys = KeysOf(cols);
+            var tableCols = cols.Rows.Select(x => x[0]).ToHashSet();
+            if (keys.Length == 0) ResultReadOnlyReason = L.T("Tabel tanpa primary key — hanya baca");
+            else if (keys.Any(k => !r.Columns.Contains(k)) || r.Columns.Any(c => !tableCols.Contains(c))) ResultReadOnlyReason = L.T(why);
+            else { ResultTable = table; _resultKeys = keys; }
+        }
+        catch { ResultReadOnlyReason = L.T(why); }
+    }
+
+    /// <summary>Simpan perubahan hasil SQL, lalu jalankan ulang query-nya.</summary>
+    public async Task SaveResultEdits()
+    {
+        if (Result is not { } r || ResultTable is not { } t) return;
+        if (await SaveRows(r, t, _resultKeys, ResultEdits, 0)) { await Run(_resultSql); }
+    }
+
     public async Task LoadPage(DbTable t)
     {
         if (_session == null) return;
+        Edits.Clear(); // indeks baris tidak berlaku lagi untuk data baru
         Running = true; Error = null; Raise();
         try
         {
@@ -441,7 +546,12 @@ internal sealed class DbWorkspace
     {
         if (_session == null) return;
         Running = true; Error = null; Raise();
-        try { Structure = await _session.Columns(t.Schema, t.Name); }
+        try
+        {
+            var cols = await _session.Columns(t.Schema, t.Name);
+            // Jangan tertukar bila user sudah pindah tabel saat memuat: primary key-nya dipakai untuk UPDATE
+            if (SelectedTable == t) Structure = cols;
+        }
         catch (Exception e) { Error = Errors.Text(e); }
         Running = false; Raise();
     }
@@ -468,6 +578,8 @@ internal sealed class DbWorkspace
         try
         {
             Result = await _session.Run(text);
+            ResultEdits.Clear();
+            await DetectResultSource(text, Result);
             if (History.FirstOrDefault() != text) { History.Insert(0, text); if (History.Count > 30) History.RemoveRange(30, History.Count - 30); }
             var m = Regex.Match(text, @"^\s*use\s+[`\[]?([^`\]\s;]+)", RegexOptions.IgnoreCase);
             if (m.Success) { ActiveDatabase = m.Groups[1].Value; SelectedDb = m.Groups[1].Value; }

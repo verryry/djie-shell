@@ -31,7 +31,7 @@ pub use backup::{backup_database, backup_extension, backup_supported, drive_uplo
 pub use changelog::{changelog, ChangelogItem, ChangelogRelease, ChangelogSection};
 pub use error::CoreError;
 pub use docker::{ComposeProject, DockerClient, DockerContainer, DockerDetail, DockerImage, DockerInfo, DockerNetwork, DockerPort, DockerStat, DockerVolume};
-pub use db::{DbFilter, DbSession, DbTable, QueryResult};
+pub use db::{DbCell, DbFilter, DbSession, DbTable, QueryResult};
 pub use import::{import_detect, import_parse, ImportFormat, ImportReport, ImportScan, ImportedHost};
 pub use model::{AuthMethod, DbConnection, DbEngine, EnvVar, ForwardKind, Host, HostProxy, PortForward, ProxyKind, SessionLog, Snippet, SshKey, SyncOutcome};
 pub use proxy::proxy_stdio;

@@ -41,6 +41,13 @@ pub struct DbFilter {
     pub value: String,
 }
 
+/// Satu nilai kolom untuk `update_sql` (`value: None` = NULL).
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct DbCell {
+    pub column: String,
+    pub value: Option<String>,
+}
+
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct DbTable {
     pub schema: String,
@@ -239,9 +246,14 @@ impl DbSession {
                  col_description(format('%I.%I', c.table_schema, c.table_name)::regclass, c.ordinal_position::int) AS \"Komentar\" \
                  FROM information_schema.columns c WHERE c.table_schema = {s} AND c.table_name = {t} ORDER BY c.ordinal_position"),
             DbEngine::Sqlserver => format!(
-                "SELECT COLUMN_NAME AS [Kolom], DATA_TYPE + COALESCE('(' + CAST(NULLIF(CHARACTER_MAXIMUM_LENGTH, -1) AS varchar) + ')', '') AS [Tipe], \
-                 IS_NULLABLE AS [Null], COLUMN_DEFAULT AS [Default] \
-                 FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = {s} AND TABLE_NAME = {t} ORDER BY ORDINAL_POSITION"),
+                "SELECT c.COLUMN_NAME AS [Kolom], c.DATA_TYPE + COALESCE('(' + CAST(NULLIF(c.CHARACTER_MAXIMUM_LENGTH, -1) AS varchar) + ')', '') AS [Tipe], \
+                 c.IS_NULLABLE AS [Null], \
+                 CASE WHEN EXISTS (SELECT 1 FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc JOIN INFORMATION_SCHEMA.KEY_COLUMN_USAGE k \
+                   ON k.CONSTRAINT_NAME = tc.CONSTRAINT_NAME AND k.TABLE_SCHEMA = tc.TABLE_SCHEMA \
+                   WHERE tc.CONSTRAINT_TYPE = 'PRIMARY KEY' AND tc.TABLE_SCHEMA = c.TABLE_SCHEMA AND tc.TABLE_NAME = c.TABLE_NAME \
+                   AND k.COLUMN_NAME = c.COLUMN_NAME) THEN 'PRI' ELSE '' END AS [Kunci], \
+                 c.COLUMN_DEFAULT AS [Default] \
+                 FROM INFORMATION_SCHEMA.COLUMNS c WHERE c.TABLE_SCHEMA = {s} AND c.TABLE_NAME = {t} ORDER BY c.ORDINAL_POSITION"),
             DbEngine::Sqlite => format!("SELECT name AS Kolom, type AS Tipe, CASE \"notnull\" WHEN 1 THEN 'NO' ELSE 'YES' END AS \"Null\", \
                  CASE WHEN pk > 0 THEN 'PRI' ELSE '' END AS Kunci, dflt_value AS \"Default\" FROM pragma_table_info({t})"),
             DbEngine::Clickhouse => format!(
@@ -265,6 +277,21 @@ impl DbSession {
     }
 
     /// Query halaman data tabel (LIMIT/OFFSET sesuai engine).
+    /// UPDATE satu baris (edit sel di Telusuri): `changes` = nilai baru, `keys` = primary key baris itu
+    /// (nilai lama). `value: None` = NULL. Semua nilai dikutip sebagai literal sesuai engine.
+    pub fn update_sql(&self, schema: String, table: String, changes: Vec<DbCell>, keys: Vec<DbCell>) -> String {
+        let val = |c: &DbCell| c.value.as_deref().map_or("NULL".to_string(), |v| self.lit(v));
+        let set: Vec<String> = changes.iter().map(|c| format!("{} = {}", self.ident(&c.column), val(c))).collect();
+        let cond: Vec<String> = keys
+            .iter()
+            .map(|c| match &c.value {
+                Some(v) => format!("{} = {}", self.ident(&c.column), self.lit(v)),
+                None => format!("{} IS NULL", self.ident(&c.column)),
+            })
+            .collect();
+        format!("UPDATE {} SET {} WHERE {}", self.qualified(&schema, &table), set.join(", "), cond.join(" AND "))
+    }
+
     pub fn page_sql(&self, schema: String, table: String, limit: u32, offset: u64) -> String {
         self.search_sql(schema, table, vec![], false, limit, offset)
     }

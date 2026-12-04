@@ -353,7 +353,18 @@ internal sealed class AppModel
                 var mode = Environment.GetEnvironmentVariable("DJIE_DEMO_DBTAB");
                 if (DbWorkspace is { } ws && ws.DbTables.TryGetValue("main", out var tables) && tables.FirstOrDefault(x => x.Name == "produk") is { } t && mode != "overview")
                 {
-                    if (mode == "sql") { ws.CurrentTab = DbWorkspace.Tab.Sql; ws.Query = "SELECT nama, harga, stok, kategori FROM produk ORDER BY harga DESC;"; await ws.OpenTable(t, "main"); await ws.SetTab(DbWorkspace.Tab.Sql); await ws.Run(); }
+                    if (mode == "sql")
+                    {
+                        // DJIE_DEMO_SQLQUERY = query yang dijalankan; DJIE_DEMO_DBCELL/DBSAVE juga berlaku untuk hasilnya
+                        ws.CurrentTab = DbWorkspace.Tab.Sql;
+                        await ws.OpenTable(t, "main"); // mengisi Query dengan SELECT halaman — timpa sesudahnya
+                        ws.Query = Environment.GetEnvironmentVariable("DJIE_DEMO_SQLQUERY") ?? "SELECT nama, harga, stok, kategori FROM produk ORDER BY harga DESC;";
+                        await ws.SetTab(DbWorkspace.Tab.Sql); await ws.Run();
+                        foreach (var spec in (Environment.GetEnvironmentVariable("DJIE_DEMO_DBCELL") ?? "").Split(';', StringSplitOptions.RemoveEmptyEntries))
+                            if (spec.Split(',', 3) is [var r, var c, var v]) ws.ResultEdits[(int.Parse(r), int.Parse(c))] = v == "NULL" ? null : v;
+                        if (ws.ResultEdits.Count > 0) await ws.SetTab(DbWorkspace.Tab.Sql);
+                        if (Environment.GetEnvironmentVariable("DJIE_DEMO_DBSAVE") == "1") { await Task.Delay(2500); await ws.SaveResultEdits(); }
+                    }
                     else if (mode == "structure") { await ws.OpenTable(t, "main"); await ws.SetTab(DbWorkspace.Tab.Structure); }
                     else if (mode == "search")
                     {
@@ -365,7 +376,15 @@ internal sealed class AppModel
                         if (Environment.GetEnvironmentVariable("DJIE_DEMO_DBSUBMIT") == "1") await ws.SubmitSearch();
                         if (Environment.GetEnvironmentVariable("DJIE_DEMO_DBQUICK") is { Length: > 0 } q) { ws.QuickSearch = q; await ws.SubmitQuickSearch(); }
                     }
-                    else await ws.OpenTable(t, "main");
+                    else
+                    {
+                        await ws.OpenTable(t, "main");
+                        // DJIE_DEMO_DBCELL=baris,kolom,nilai[;...] : edit sel (indeks 0); DJIE_DEMO_DBSAVE=1 : lalu Simpan
+                        foreach (var spec in (Environment.GetEnvironmentVariable("DJIE_DEMO_DBCELL") ?? "").Split(';', StringSplitOptions.RemoveEmptyEntries))
+                            if (spec.Split(',', 3) is [var r, var c, var v]) ws.Edits[(int.Parse(r), int.Parse(c))] = v == "NULL" ? null : v;
+                        if (ws.Edits.Count > 0) await ws.SetTab(DbWorkspace.Tab.Browse); // render ulang tanpa memuat ulang data
+                        if (Environment.GetEnvironmentVariable("DJIE_DEMO_DBSAVE") == "1") { await Task.Delay(2500); await ws.SaveEdits(); }
+                    }
                 }
             }));
         }

@@ -34,16 +34,17 @@ internal sealed class SqlAutocomplete
     private SqlAutocomplete(TextBox box, DbWorkspace ws)
     {
         _box = box; _ws = ws;
-        _pop.Child = new Border
-        {
-            Child = _list, Padding = new Thickness(4), CornerRadius = new CornerRadius(8), BorderThickness = new Thickness(1), BorderBrush = Theme.Ink(0.12),
-            Background = Theme.Dark ? Theme.Brush("#1A1F27") : new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.White),
-        };
+        _pop.Child = new Border { Child = _list, Padding = new Thickness(4), CornerRadius = new CornerRadius(8), BorderThickness = new Thickness(1) };
         _list.ItemClick += (_, e) => Accept((string)e.ClickedItem);
         box.TextChanged += (_, _) => _ = Update(false);
         box.PreviewKeyDown += OnKey;
         box.LostFocus += (_, _) => Close();
         box.Unloaded += (_, _) => Close();
+#if DEBUG
+        // DJIE_DEMO_SQLTYPE="SELECT * FROM main." : isi editor seolah diketik (tes popup saran)
+        if (System.Environment.GetEnvironmentVariable("DJIE_DEMO_SQLTYPE") is { Length: > 0 } demo)
+            box.Loaded += async (_, _) => { await Task.Delay(4000); if (!box.IsLoaded) return; box.Focus(FocusState.Programmatic); box.Text = demo; box.SelectionStart = demo.Length; _ = Update(false); };
+#endif
     }
 
     private static bool Down(VirtualKey k) => InputKeyboardSource.GetKeyStateForCurrentThread(k).HasFlag(CoreVirtualKeyStates.Down);
@@ -88,6 +89,11 @@ internal sealed class SqlAutocomplete
         _list.SelectedIndex = 0;
         var r = text.Length == 0 ? new Windows.Foundation.Rect(0, 0, 0, 20) : _box.GetRectFromCharacterIndex(System.Math.Max(0, caret - 1), caret > 0);
         var p = _box.TransformToVisual(null).TransformPoint(new Windows.Foundation.Point(r.X, r.Bottom + 4));
+        // Popup di luar pohon visual: tanpa ini ia memakai tema Windows, bukan tema app (teks putih di latar putih).
+        var border = (Border)_pop.Child;
+        border.RequestedTheme = _box.ActualTheme;
+        border.BorderBrush = Theme.Ink(0.12);
+        border.Background = Theme.Dark ? Theme.Brush("#1A1F27") : new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.White);
         _pop.XamlRoot = _box.XamlRoot;
         _pop.HorizontalOffset = p.X;
         _pop.VerticalOffset = p.Y;
