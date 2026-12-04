@@ -100,17 +100,13 @@ internal sealed class HostsPage : PageBase
             var groups = hosts.GroupBy(h => string.IsNullOrWhiteSpace(h.Group) ? "" : h.Group!)
                 .OrderBy(g => g.Key == "" ? 1 : 0).ThenBy(g => g.Key, StringComparer.OrdinalIgnoreCase);
             int n = 0;
-            var collapsed = CollapsedGroups();
+            var collapsed = CollapsedGroups(Settings.CollapsedHostGroups);
             foreach (var g in groups)
             {
                 // Saat mencari, semua grup dibuka supaya hasil tidak tersembunyi
-                var shut = _query.Trim().Length == 0 && collapsed.Contains(g.Key == "" ? "\u0001" : g.Key);
+                var shut = _query.Trim().Length == 0 && collapsed.Contains(GroupId(g.Key));
                 var key = g.Key;
-                var title = Ui.Plain(Ui.Row(8, Ui.Icon(shut ? G.ChevronRight : G.ChevronDown, 9, Theme.Text3), Ui.Caps(g.Key == "" ? "Hosts" : L.Msg(g.Key)), Ui.Pill(g.Count().ToString())),
-                    () => ToggleGroup(key), new Thickness(4, 2, 6, 2));
-                ToolTipService.SetToolTip(title, shut ? (L10n.English ? "Expand" : "Buka") : (L10n.English ? "Collapse" : "Tutup"));
-                var line = new Border { Height = 1, Background = Theme.Ink(0.07), VerticalAlignment = VerticalAlignment.Center };
-                var head = Ui.Columns("Auto,*", 10, title, line);
+                var head = GroupHeader(g.Key, g.Count(), shut, () => { ToggleGroup(Settings.CollapsedHostGroups, key); Render(); });
                 if (shut) { _groups.Children.Add(head); continue; }
                 UIElement items;
                 if (IsGrid)
@@ -134,17 +130,27 @@ internal sealed class HostsPage : PageBase
         RenderSelectionBar(hosts);
     }
 
-    private static System.Collections.Generic.HashSet<string> CollapsedGroups() =>
-        new((Settings.Str(Settings.CollapsedHostGroups) ?? "").Split('\n', StringSplitOptions.RemoveEmptyEntries));
+    // Grup host yang bisa dilipat — dipakai juga oleh Dashboard (dengan kunci pengaturan sendiri).
+    internal static System.Collections.Generic.HashSet<string> CollapsedGroups(string setting) =>
+        new((Settings.Str(setting) ?? "").Split('\n', StringSplitOptions.RemoveEmptyEntries));
 
-    private void ToggleGroup(string key)
+    // Grup tanpa nama ("") disimpan sebagai "\u0001" agar tidak hilang saat split
+    internal static string GroupId(string key) => key == "" ? "\u0001" : key;
+
+    internal static void ToggleGroup(string setting, string key)
     {
-        var set = CollapsedGroups();
-        // Grup tanpa nama ("") disimpan sebagai "\u0001" agar tidak hilang saat split
-        var k = key == "" ? "\u0001" : key;
-        if (!set.Remove(k)) set.Add(k);
-        Settings.Set(Settings.CollapsedHostGroups, string.Join('\n', set));
-        Render();
+        var set = CollapsedGroups(setting);
+        if (!set.Remove(GroupId(key))) set.Add(GroupId(key));
+        Settings.Set(setting, string.Join('\n', set));
+    }
+
+    internal static UIElement GroupHeader(string key, int count, bool shut, Action toggle)
+    {
+        var title = Ui.Plain(Ui.Row(8, Ui.Icon(shut ? G.ChevronRight : G.ChevronDown, 9, Theme.Text3), Ui.Caps(key == "" ? "Hosts" : L.Msg(key)), Ui.Pill(count.ToString())),
+            toggle, new Thickness(4, 2, 6, 2));
+        ToolTipService.SetToolTip(title, shut ? (L10n.English ? "Expand" : "Buka") : (L10n.English ? "Collapse" : "Tutup"));
+        var line = new Border { Height = 1, Background = Theme.Ink(0.07), VerticalAlignment = VerticalAlignment.Center };
+        return Ui.Columns("Auto,*", 10, title, line);
     }
 
     private static bool CtrlDown() =>

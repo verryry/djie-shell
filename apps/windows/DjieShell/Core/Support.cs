@@ -103,6 +103,7 @@ internal static class Settings
     public const string HideAddresses = "hideAddresses";
     public const string HostLayout = "hostLayout";        // grid | list
     public const string CollapsedHostGroups = "hostCollapsedGroups";  // nama grup dipisah \n
+    public const string CollapsedDashGroups = "dashCollapsedGroups";  // idem, untuk Dashboard
     public const string Autocomplete = "terminal.autocomplete";
     public const string TerminalTheme = "terminal.defaultTheme";  // tema bawaan untuk host bertema "Otomatis"
     public const string TerminalFontSize = "terminal.fontSize";

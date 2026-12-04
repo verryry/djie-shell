@@ -374,6 +374,13 @@ internal sealed class ShellPage : Grid
         var tip = s.Host.DisplayAddress(M.HideAddresses) + (index < 9 ? $"  ·  Ctrl+Shift+{index + 1}" : "");
         if (s.IsLocal) tip = s.Local!.Name + (index < 9 ? $"  ·  Ctrl+Shift+{index + 1}" : "");
         var chip = TabChip(active, Ui.Row(7, mark, title, close), () => M.Activate(s), tip);
+        // Klik tengah menutup tab, seperti di browser. handledEventsToo: Button menelan event pointer-nya.
+        chip.AddHandler(PointerReleasedEvent, new Microsoft.UI.Xaml.Input.PointerEventHandler((_, e) =>
+        {
+            if (e.GetCurrentPoint(chip).Properties.PointerUpdateKind != Microsoft.UI.Input.PointerUpdateKind.MiddleButtonReleased) return;
+            e.Handled = true;
+            M.Close(s);
+        }), true);
         var menu = new MenuFlyout();
         void Item(string t, Action a) { var i = new MenuFlyoutItem { Text = L.T(t) }; i.Click += (_, _) => a(); menu.Items.Add(i); }
         Item(s.IsLocal ? "Buka ulang" : "Sambung ulang", s.Reconnect);

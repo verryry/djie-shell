@@ -94,12 +94,27 @@ internal sealed class DashboardPage : PageBase
                 .With(t => { t.HorizontalAlignment = HorizontalAlignment.Center; t.Margin = new Thickness(0, 40, 0, 0); }));
             return;
         }
-        for (int i = 0; i < tiles.Count; i += _columns)
+        // Kategori = grup host (urutan sama dengan halaman Hosts: bernama A–Z, tanpa grup terakhir).
+        var groups = tiles.GroupBy(t => string.IsNullOrWhiteSpace(t.Host.Group) ? "" : t.Host.Group!)
+            .OrderBy(g => g.Key == "" ? 1 : 0).ThenBy(g => g.Key, StringComparer.OrdinalIgnoreCase).ToList();
+        if (groups.Count == 1 && groups[0].Key == "") { AddRows(_grid, tiles); return; } // belum ada grup: tampilan lama
+        var collapsed = HostsPage.CollapsedGroups(Settings.CollapsedDashGroups);
+        foreach (var g in groups)
         {
-            var spec = string.Join(",", Enumerable.Repeat("*", _columns));
-            var row = Ui.Columns(spec, 14, tiles.Skip(i).Take(_columns).Select(Card).ToArray());
-            _grid.Children.Add(row);
+            // Saat mencari, semua grup dibuka supaya hasil tidak tersembunyi
+            var shut = D.Query.Trim().Length == 0 && collapsed.Contains(HostsPage.GroupId(g.Key));
+            var key = g.Key;
+            var section = Ui.Col(12, HostsPage.GroupHeader(g.Key, g.Count(), shut, () => { HostsPage.ToggleGroup(Settings.CollapsedDashGroups, key); RenderGrid(); }));
+            if (!shut) AddRows(section, g.ToList());
+            _grid.Children.Add(section);
         }
+    }
+
+    private void AddRows(StackPanel target, List<ServerTile> tiles)
+    {
+        var spec = string.Join(",", Enumerable.Repeat("*", _columns));
+        for (int i = 0; i < tiles.Count; i += _columns)
+            target.Children.Add(Ui.Columns(spec, 14, tiles.Skip(i).Take(_columns).Select(Card).ToArray()));
     }
 
     // MARK: Ringkasan
