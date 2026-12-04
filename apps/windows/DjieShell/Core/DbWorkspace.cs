@@ -219,6 +219,27 @@ internal sealed class DbWorkspace
         if (!DbTables.ContainsKey(db)) await LoadTables(db);
     }
 
+    // Untuk autocomplete SQL: dimuat diam-diam (tanpa Raise) agar editor tidak di-render ulang saat mengetik.
+    private readonly Dictionary<string, string[]> _suggestCols = [];
+
+    public async Task<DbTable[]> SuggestTables(string db)
+    {
+        if (DbTables.TryGetValue(db, out var t)) return t;
+        // Engine yang tidak bisa melihat lintas database hanya punya tabel database aktif
+        if (_session == null || (!Conn.Engine.ListsAcrossDatabases() && ActiveDatabase != db)) return [];
+        try { return DbTables[db] = Conn.Engine.ListsAcrossDatabases() ? await _session.TablesIn(db) : await _session.Tables(); }
+        catch { return []; }
+    }
+
+    public async Task<string[]> SuggestColumns(string schema, string table)
+    {
+        var key = ActiveDatabase + "\u0001" + schema + "\u0001" + table; // kolom dibaca dari database aktif
+        if (_suggestCols.TryGetValue(key, out var c)) return c;
+        if (_session == null) return [];
+        try { return _suggestCols[key] = (await _session.Columns(schema, table)).Rows.Select(r => r.FirstOrDefault() ?? "").ToArray(); }
+        catch { return []; }
+    }
+
     public async Task LoadTables(string db)
     {
         if (_session == null) return;

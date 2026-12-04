@@ -489,6 +489,7 @@ internal sealed class DatabasePage : PageBase
         var run = new Microsoft.UI.Xaml.Input.KeyboardAccelerator { Key = Windows.System.VirtualKey.Enter, Modifiers = Windows.System.VirtualKeyModifiers.Control };
         run.Invoked += (s, e) => { e.Handled = true; _ = ws.Run(); };
         box.KeyboardAccelerators.Add(run);
+        if (ws.Conn.Engine is not (DbEngine.Redis or DbEngine.Mongodb)) SqlAutocomplete.Attach(box, ws);
         _sqlBox = box;
         var hist = new DropDownButton { Content = Ui.Row(6, Ui.Icon(G.History, 12), Ui.Text(L.T("Riwayat"), 12.5)), IsEnabled = ws.History.Count > 0 };
         var hf = new MenuFlyout();
