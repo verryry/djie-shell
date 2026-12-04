@@ -47,6 +47,15 @@ internal sealed class ShellPage : Grid
     private readonly Border _tabStrip = new() { Height = 44 };
     private readonly Grid _content = new();
     private readonly Grid _terminals = new();
+    // Lapisan di atas terminal, hanya tampil saat tab diseret (WebView2 tidak meneruskan event drag ke XAML)
+    private readonly Grid _dropLayer = new() { AllowDrop = true, Visibility = Visibility.Collapsed, Background = new SolidColorBrush(Colors.Transparent) };
+    private readonly Border _dropPreview = new()
+    {
+        HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top, CornerRadius = new CornerRadius(6),
+        BorderThickness = new Thickness(2), IsHitTestVisible = false, Visibility = Visibility.Collapsed,
+    };
+    private Guid? _dragId;
+    private (Guid Target, DropSide Side)? _pendingDrop;
     private readonly Border _inspector = new() { Width = 392 };
     private readonly Border _serverPanel = new() { Visibility = Visibility.Collapsed };
     private ServerStats? _shownStats;
@@ -67,7 +76,8 @@ internal sealed class ShellPage : Grid
         ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
         SetColumn(_sidebar, 0);
-        var body = new Grid { Children = { _content, _terminals, _serverPanel } };
+        var body = new Grid { Children = { _content, _terminals, _dropLayer, _serverPanel } };
+        SetupDropLayer();
         body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         body.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         SetColumnSpan(_content, 2);
@@ -272,8 +282,13 @@ internal sealed class ShellPage : Grid
 
     // MARK: Strip tab
 
+    private bool _tabsStale;
+
     private void RenderTabs()
     {
+        // Selama tab diseret, tab sumbernya tidak boleh dibuang dari pohon visual (WinUI crash); gambar ulang sesudahnya
+        if (_dragId != null) { _tabsStale = true; return; }
+        _tabsStale = false;
         var home = TabChip(M.ActiveSessionId == null, Ui.Icon(G.Apps, 13), M.ShowHome, null);
         ToolTipService.SetToolTip(home, L.T("Daftar host (Ctrl+Shift+0)"));
         var tabs = Ui.Row(6);
@@ -381,6 +396,32 @@ internal sealed class ShellPage : Grid
             e.Handled = true;
             M.Close(s);
         }), true);
+        // Seret tab ke area terminal untuk split atas/bawah/kiri/kanan. Mulai manual: Button menahan pointer, CanDrag tidak andal.
+        Windows.Foundation.Point? down = null;
+        chip.AddHandler(PointerPressedEvent, new Microsoft.UI.Xaml.Input.PointerEventHandler((_, e) =>
+        {
+            var pt = e.GetCurrentPoint(chip);
+            if (pt.Properties.IsLeftButtonPressed) down = pt.Position;
+        }), true);
+        chip.AddHandler(PointerReleasedEvent, new Microsoft.UI.Xaml.Input.PointerEventHandler((_, _) => down = null), true);
+        chip.AddHandler(PointerMovedEvent, new Microsoft.UI.Xaml.Input.PointerEventHandler(async (_, e) =>
+        {
+            if (down is not { } d || M.ActiveSessionId == null) return;
+            var pt = e.GetCurrentPoint(chip);
+            if (!pt.Properties.IsLeftButtonPressed) { down = null; return; }
+            if (Math.Abs(pt.Position.X - d.X) < 8 && Math.Abs(pt.Position.Y - d.Y) < 8) return;
+            down = null;
+            _dragId = s.Id;
+            _pendingDrop = null;
+            _dropLayer.Visibility = Visibility.Visible;
+            try { await chip.StartDragAsync(pt); }
+            catch { }
+            var drop = _pendingDrop;
+            EndDrag();
+            // Terapkan sesudah operasi drag selesai sepenuhnya (lihat _dropLayer.Drop)
+            if (drop is { } d2) DispatcherQueue.TryEnqueue(() => M.DropTab(s.Id, d2.Target, d2.Side));
+        }), true);
+        chip.DragStarting += (_, e) => { e.Data.SetText(s.Title); e.Data.RequestedOperation = Windows.ApplicationModel.DataTransfer.DataPackageOperation.Move; };
         var menu = new MenuFlyout();
         void Item(string t, Action a) { var i = new MenuFlyoutItem { Text = L.T(t) }; i.Click += (_, _) => a(); menu.Items.Add(i); }
         Item(s.IsLocal ? "Buka ulang" : "Sambung ulang", s.Reconnect);
@@ -467,6 +508,7 @@ internal sealed class ShellPage : Grid
     }
 
     private readonly List<UIElement> _splitChrome = [];
+    private Dictionary<Guid, (double X, double Y, double W, double H)> _paneRects = [];
 
     /// <summary>
     /// Tampilkan tab aktif penuh, atau panel split dalam grid (2 kolom, 3 kolom, 2×2).
@@ -482,12 +524,23 @@ internal sealed class ShellPage : Grid
         _splitChrome.Clear();
 
         var split = M.SplitVisible ? M.SplitIds.ToList() : [];
-        int cols = split.Count == 4 ? 2 : Math.Max(1, split.Count), rows = split.Count == 4 ? 2 : 1;
+        // Kotak tiap panel (0–1) dari pohon susunan → garis batas unik jadi kolom/baris grid, panel memakai span
+        _paneRects = M.SplitShape is { } shape ? SplitLayout.Rects(shape) : [];
+        static List<double> Edges(IEnumerable<double> v) => v.Append(0).Append(1).Select(x => Math.Round(x, 6)).Distinct().OrderBy(x => x).ToList();
+        var xs = Edges(_paneRects.Values.SelectMany(r => new[] { r.X, r.X + r.W }));
+        var ys = Edges(_paneRects.Values.SelectMany(r => new[] { r.Y, r.Y + r.H }));
+        int cols = xs.Count - 1, rows = ys.Count - 1;
         _terminals.ColumnDefinitions.Clear();
         _terminals.RowDefinitions.Clear();
-        for (int c = 0; c < cols; c++) _terminals.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        for (int r = 0; r < rows; r++) _terminals.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        for (int c = 0; c < cols; c++) _terminals.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(xs[c + 1] - xs[c], GridUnitType.Star) });
+        for (int r = 0; r < rows; r++) _terminals.RowDefinitions.Add(new RowDefinition { Height = new GridLength(ys[r + 1] - ys[r], GridUnitType.Star) });
         _terminals.ColumnSpacing = _terminals.RowSpacing = split.Count > 0 ? 4 : 0;
+        void PlacePane(FrameworkElement e, Guid id)
+        {
+            var (x, y, w, h) = _paneRects[id];
+            int c0 = xs.IndexOf(Math.Round(x, 6)), r0 = ys.IndexOf(Math.Round(y, 6));
+            Place(e, c0, r0, xs.IndexOf(Math.Round(x + w, 6)) - c0, ys.IndexOf(Math.Round(y + h, 6)) - r0);
+        }
 
         foreach (var s in M.Sessions)
         {
@@ -495,7 +548,7 @@ internal sealed class ShellPage : Grid
             var active = s.Id == M.ActiveSessionId;
             if (idx >= 0)
             {
-                Place(s.View, idx % cols, idx / cols, 1, 1);
+                PlacePane(s.View, s.Id);
                 s.View.Margin = new Thickness(1, 27, 1, 1);
                 s.View.Visibility = Visibility.Visible;
                 var header = PaneHeader(s, active);
@@ -506,7 +559,7 @@ internal sealed class ShellPage : Grid
                 };
                 foreach (var el in new FrameworkElement[] { header, border })
                 {
-                    Place(el, idx % cols, idx / cols, 1, 1);
+                    PlacePane(el, s.Id);
                     _terminals.Children.Add(el);
                     _splitChrome.Add(el);
                 }
@@ -534,6 +587,72 @@ internal sealed class ShellPage : Grid
             _splitChrome.Add(banner);
         }
         _terminals.Visibility = M.ActiveSessionId == null ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    private void SetupDropLayer()
+    {
+        _dropLayer.Children.Add(_dropPreview);
+        _dropPreview.BorderBrush = Theme.Brush(Theme.Accent, 0.9);
+        _dropPreview.Background = Theme.Brush(Theme.Accent, 0.18);
+        _dropLayer.DragOver += (_, e) =>
+        {
+            if (DropTarget(e.GetPosition(_dropLayer)) is not { } t)
+            {
+                e.AcceptedOperation = Windows.ApplicationModel.DataTransfer.DataPackageOperation.None;
+                _dropPreview.Visibility = Visibility.Collapsed;
+                return;
+            }
+            e.AcceptedOperation = Windows.ApplicationModel.DataTransfer.DataPackageOperation.Move;
+            e.DragUIOverride.Caption = L.T(t.Side switch { DropSide.Left => "Split ke kiri", DropSide.Right => "Split ke kanan", DropSide.Top => "Split ke atas", _ => "Split ke bawah" });
+            e.DragUIOverride.IsGlyphVisible = false;
+            _dropPreview.Margin = new Thickness(t.Preview.X, t.Preview.Y, 0, 0);
+            _dropPreview.Width = t.Preview.Width;
+            _dropPreview.Height = t.Preview.Height;
+            _dropPreview.Visibility = Visibility.Visible;
+        };
+        _dropLayer.DragLeave += (_, _) => _dropPreview.Visibility = Visibility.Collapsed;
+        // Hanya dicatat: menyusun ulang tab saat drag belum usai menghapus elemen sumber drag → WinUI crash (0xc0000409)
+        _dropLayer.Drop += (_, e) =>
+        {
+            _pendingDrop = DropTarget(e.GetPosition(_dropLayer)) is { } t ? (t.Target, t.Side) : null;
+            _dropPreview.Visibility = Visibility.Collapsed;
+        };
+        // Pengaman: event pointer biasa tidak muncul selama drag; jika muncul, drag sudah usai — jangan halangi terminal
+        _dropLayer.PointerMoved += (_, _) => EndDrag();
+    }
+
+    private void EndDrag()
+    {
+        var wasDragging = _dragId != null;
+        _dragId = null;
+        _pendingDrop = null;
+        if (wasDragging && _tabsStale) DispatcherQueue.TryEnqueue(RenderTabs);
+        _dropLayer.Visibility = _dropPreview.Visibility = Visibility.Collapsed;
+    }
+
+    /// <summary>Panel di bawah pointer, sisi terdekatnya, dan kotak pratinjau (setengah panel di sisi itu).</summary>
+    private (Guid Target, DropSide Side, Windows.Foundation.Rect Preview)? DropTarget(Windows.Foundation.Point p)
+    {
+        if (_dragId is not { } dragged || M.ActiveSessionId is not { } active) return null;
+        var rects = _paneRects.Count > 0 ? _paneRects : new() { [active] = (0, 0, 1, 1) };
+        double W = _dropLayer.ActualWidth, H = _dropLayer.ActualHeight;
+        foreach (var (id, r) in rects)
+        {
+            double x = r.X * W, y = r.Y * H, w = r.W * W, h = r.H * H;
+            if (p.X < x || p.X > x + w || p.Y < y || p.Y > y + h) continue;
+            if (id == dragged) return null;
+            double fx = (p.X - x) / w, fy = (p.Y - y) / h;
+            var side = new[] { (S: DropSide.Left, D: fx), (S: DropSide.Right, D: 1 - fx), (S: DropSide.Top, D: fy), (S: DropSide.Bottom, D: 1 - fy) }.MinBy(t => t.D).S;
+            var pr = side switch
+            {
+                DropSide.Left => new Windows.Foundation.Rect(x, y, w / 2, h),
+                DropSide.Right => new Windows.Foundation.Rect(x + w / 2, y, w / 2, h),
+                DropSide.Top => new Windows.Foundation.Rect(x, y, w, h / 2),
+                _ => new Windows.Foundation.Rect(x, y + h / 2, w, h / 2),
+            };
+            return (id, side, pr);
+        }
+        return null;
     }
 
     private static void Place(FrameworkElement e, int col, int row, int colSpan, int rowSpan)

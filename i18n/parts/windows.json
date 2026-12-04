@@ -908,5 +908,10 @@
  "Ctrl+Enter / F5 / Ctrl+R — teks yang diblok saja bila ada": "Ctrl+Enter / F5 / Ctrl+R — runs only the selected text, if any",
  "Primary key tabel tidak ditemukan di hasil, perubahan tidak bisa disimpan": "The table's primary key is not in the result, changes can't be saved",
  "Baris {} tidak ditemukan lagi — mungkin sudah diubah atau dihapus": "Row {} no longer found — it may have been changed or deleted",
- "Hasil hanya bisa diedit untuk SELECT kolom dari satu tabel (tanpa JOIN/alias/GROUP BY) yang memuat primary key": "Results can only be edited for a SELECT of plain columns from one table (no JOIN/alias/GROUP BY) that includes the primary key"
+ "Hasil hanya bisa diedit untuk SELECT kolom dari satu tabel (tanpa JOIN/alias/GROUP BY) yang memuat primary key": "Results can only be edited for a SELECT of plain columns from one table (no JOIN/alias/GROUP BY) that includes the primary key",
+ "Split ke kiri": "Split left",
+ "Split ke kanan": "Split right",
+ "Split ke atas": "Split up",
+ "Split ke bawah": "Split down",
+ "Split maksimal {} panel": "Split holds at most {} panes"
 }

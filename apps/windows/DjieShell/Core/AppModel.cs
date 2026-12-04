@@ -924,6 +924,15 @@ internal sealed class AppModel
 
     private async Task DemoSplit(int n)
     {
+        // DJIE_DEMO_DROPS="1>0:Bottom;2>1:Right" : buka n tab lalu seret tab ke-a ke sisi panel tab ke-b
+        if (Environment.GetEnvironmentVariable("DJIE_DEMO_DROPS") is { Length: > 0 } drops)
+        {
+            for (int i = 0; i < n; i++) OpenLocalTerminal();
+            foreach (var d in drops.Split(';'))
+                if (d.Split('>', ':') is [var a, var b, var side])
+                    DropTab(Sessions[int.Parse(a)].Id, Sessions[int.Parse(b)].Id, Enum.Parse<DropSide>(side));
+            return;
+        }
         OpenLocalTerminal();
         for (int i = 1; i < n; i++) SplitDuplicate();
         if (Environment.GetEnvironmentVariable("DJIE_DEMO_BROADCAST") == "1") ToggleBroadcast();
@@ -1121,6 +1130,27 @@ internal sealed class AppModel
     }
 
     public void Unsplit() { SplitIds.Clear(); Broadcast = false; Raise("sessions"); }
+
+    /// <summary>Susunan panel hasil seret tab (null = susunan bawaan). Dipangkas otomatis bila panel keluar.</summary>
+    private SplitNode? _splitTree;
+    public SplitNode? SplitShape => SplitVisible ? SplitLayout.Effective(_splitTree, SplitIds) : null;
+
+    /// <summary>Tab yang diseret dijatuhkan di sisi sebuah panel (atau tab aktif bila belum split): panel itu dibagi dua.</summary>
+    public void DropTab(Guid dragged, Guid target, DropSide side)
+    {
+        if (dragged == target || Sessions.All(x => x.Id != dragged)) return;
+        var ids = SplitVisible ? SplitIds.ToList() : [target];
+        if (!ids.Contains(target)) return;
+        SplitNode? tree = SplitVisible ? SplitLayout.Effective(_splitTree, ids) : new SplitNode.Leaf(target);
+        if (ids.Remove(dragged)) tree = SplitLayout.Without(tree, dragged);
+        else if (ids.Count >= MaxSplit) { Flash(L.T("Split maksimal {} panel", MaxSplit)); return; }
+        if (tree == null) return;
+        _splitTree = SplitLayout.Insert(tree, target, dragged, side);
+        SplitIds.Clear();
+        SplitIds.AddRange(SplitLayout.Leaves(_splitTree));
+        ActiveSessionId = dragged;
+        Raise("sessions");
+    }
 
     public void ToggleBroadcast()
     {
