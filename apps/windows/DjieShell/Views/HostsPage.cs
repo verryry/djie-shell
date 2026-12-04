@@ -22,7 +22,7 @@ internal sealed class HostsPage : PageBase
 
     private bool IsGrid => (Settings.Str(Settings.HostLayout) ?? "grid") == "grid";
 
-    public HostsPage() : base("data", "selection", "sessions", "logs", "editing")
+    public HostsPage() : base("data", "selection", "sessions", "logs", "editing", "workspaces")
     {
         var scroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
         var body = Ui.Col(26);
@@ -85,6 +85,7 @@ internal sealed class HostsPage : PageBase
         }
         _groups.Children.Clear();
         var hosts = Filtered();
+        if (M.Hosts.Length > 0 && _query.Trim().Length == 0) _groups.Children.Add(WorkspaceSection());
         if (M.Hosts.Length == 0)
         {
             _groups.Children.Add(Ui.EmptyState(G.Server, L.T("Belum ada host"), L.T("Tambahkan server pertamamu, lalu connect dengan satu klik."),
@@ -128,6 +129,45 @@ internal sealed class HostsPage : PageBase
             }
         }
         RenderSelectionBar(hosts);
+    }
+
+    /// <summary>Workspace: kartu yang sekali klik membuka semua host-nya dalam split.</summary>
+    private UIElement WorkspaceSection()
+    {
+        var all = Workspaces.All();
+        var add = Ui.Plain(Ui.Row(6, Ui.Icon(G.Add, 11, Theme.AccentBrush), Ui.Text(L.T("Workspace baru"), 12.5, fg: Theme.AccentBrush)),
+            () => _ = WorkspaceDialog.New(M.Selection), new Thickness(6, 3, 6, 3));
+        var head = Ui.Columns("*,Auto", 8, Ui.Caps(L.T("Workspace")).With(t => t.VerticalAlignment = VerticalAlignment.Center), add);
+        if (all.Count == 0)
+            return Ui.Col(8, head, Ui.Secondary(L.T("Simpan beberapa host sebagai workspace untuk membuka semuanya sekaligus dalam split — Ctrl+klik host lalu “Simpan sebagai workspace”."), 12.5, wrap: true));
+        var wrap = new VariableSizedWrapGrid { Orientation = Orientation.Horizontal, ItemWidth = 250, ItemHeight = 74 };
+        foreach (var w in all.OrderBy(x => x.Name, StringComparer.OrdinalIgnoreCase))
+        {
+            var names = w.HostIds.Select(M.HostById).OfType<Host>().Select(h => h.Title()).ToList();
+            var body = Ui.Columns("Auto,*", 10,
+                new Border { Width = 34, Height = 34, CornerRadius = new CornerRadius(9), Background = Theme.Brush(Theme.Accent, 0.14), Child = Ui.Icon("\uE8A9", 15, Theme.AccentBrush).With(i => { i.HorizontalAlignment = HorizontalAlignment.Center; i.VerticalAlignment = VerticalAlignment.Center; }) },
+                Ui.Col(2,
+                    Ui.Text(w.Name, 13.5, FontWeights.SemiBold).With(t => t.TextTrimming = TextTrimming.CharacterEllipsis),
+                    Ui.Text(names.Count == 0 ? L.T("Host sudah dihapus") : string.Join(", ", names), 12, fg: Theme.Text2).With(t => t.TextTrimming = TextTrimming.CharacterEllipsis)));
+            var card = Ui.Plain(body, () => M.OpenWorkspace(w), new Thickness(12, 10, 12, 10));
+            card.HorizontalAlignment = card.HorizontalContentAlignment = HorizontalAlignment.Stretch;
+            card.VerticalAlignment = VerticalAlignment.Stretch;
+            card.Margin = new Thickness(0, 0, 10, 10);
+            card.Background = Theme.Card;
+            card.BorderBrush = Theme.CardStroke;
+            card.BorderThickness = new Thickness(1);
+            card.CornerRadius = new CornerRadius(12);
+            ToolTipService.SetToolTip(card, L.T("Klik untuk connect {} host sekaligus", names.Count));
+            var menu = new MenuFlyout();
+            void Item(string t, Action a) { var i = new MenuFlyoutItem { Text = L.T(t) }; i.Click += (_, _) => a(); menu.Items.Add(i); }
+            Item("Buka", () => M.OpenWorkspace(w));
+            Item("Ubah", () => _ = WorkspaceDialog.Show(w, false));
+            menu.Items.Add(new MenuFlyoutSeparator());
+            Item("Hapus", () => _ = WorkspaceDialog.Delete(w));
+            card.ContextFlyout = menu;
+            wrap.Children.Add(card);
+        }
+        return Ui.Col(10, head, wrap);
     }
 
     // Grup host yang bisa dilipat — dipakai juga oleh Dashboard (dengan kunci pengaturan sendiri).
@@ -314,6 +354,7 @@ internal sealed class HostsPage : PageBase
         var row = Ui.Row(10, count, Ui.Text(L.T("host dipilih"), 13),
             Ui.Secondary(L.T("Pilih semua"), null, () => M.SetSelection(visible.Select(h => h.Id))),
             Ui.Secondary(L.T("Batal"), null, () => M.SetSelection([])),
+            Ui.Secondary(L.T("Simpan sebagai workspace"), null, () => _ = WorkspaceDialog.New(M.Hosts.Where(h => M.Selection.Contains(h.Id)).Select(h => h.Id))),
             Ui.Primary(L.T("Connect semua"), G.Bolt, () => M.Connect(M.Hosts.Where(h => M.Selection.Contains(h.Id)).Select(h => h.Id).ToList())));
         _selectionBar.Child = row;
         _selectionBar.Padding = new Thickness(14, 10, 10, 10);
@@ -323,6 +364,8 @@ internal sealed class HostsPage : PageBase
         _selectionBar.BorderThickness = new Thickness(1);
         _selectionBar.Shadow = new ThemeShadow();
         _selectionBar.Translation = new System.Numerics.Vector3(0, 0, 24);
-        if (_selectionBar.Visibility == Visibility.Collapsed) { _selectionBar.Visibility = Visibility.Visible; Ui.StaggerIn(_selectionBar, 0); }
+        // Animasi masuk di isi bar, bukan bar-nya: bar memakai UIElement.Translation (bayangan); animasi composition
+        // "Translation" pada elemen yang sama merusak hit-test → tombol tidak bisa diklik sampai halaman dibuat ulang
+        if (_selectionBar.Visibility == Visibility.Collapsed) { _selectionBar.Visibility = Visibility.Visible; Ui.StaggerIn(row, 0); }
     }
 }

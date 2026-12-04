@@ -76,8 +76,9 @@ internal sealed class ShellPage : Grid
         ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
         SetColumn(_sidebar, 0);
-        var body = new Grid { Children = { _content, _terminals, _dropLayer, _serverPanel } };
+        var body = new Grid { Children = { _content, _terminals, _handleLayer, _dropLayer, _serverPanel } };
         SetupDropLayer();
+        _terminals.SizeChanged += (_, _) => RenderSplitHandles();
         body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         body.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         SetColumnSpan(_content, 2);
@@ -337,9 +338,9 @@ internal sealed class ShellPage : Grid
                 right.Children.Add(sn);
             }
         }
-        // Terminal lokal: klik = shell bawaan, panah = pilih shell (pilihan diingat)
+        // Klik = pilih host untuk tab baru; panah = terminal lokal (pilihan shell diingat, Ctrl+Shift+T tetap shell bawaan)
         var add = new SplitButton { Content = Ui.Icon(G.Add, 12), Padding = new Thickness(8, 4, 8, 4), Height = 30 };
-        add.Click += (_, _) => M.OpenLocalTerminal();
+        add.Click += (_, _) => HostPicker().ShowAt(add);
         var addMenu = new MenuFlyout();
         foreach (var sh in LocalShell.Available)
         {
@@ -348,7 +349,7 @@ internal sealed class ShellPage : Grid
             addMenu.Items.Add(it);
         }
         add.Flyout = addMenu;
-        ToolTipService.SetToolTip(add, L.T("Terminal lokal — {} (Ctrl+Shift+T)", LocalShell.Default.Name));
+        ToolTipService.SetToolTip(add, L.T("Tab host baru · panah: terminal lokal (Ctrl+Shift+T)"));
         var tabsAndAdd = Ui.Columns("Auto,Auto", 6, tabScroll, add);
         tabsAndAdd.HorizontalAlignment = HorizontalAlignment.Left;
         var strip = Ui.Columns("Auto,*,Auto", 6, home, tabsAndAdd, right);
@@ -357,6 +358,55 @@ internal sealed class ShellPage : Grid
         _tabStrip.Background = Theme.Dark ? Theme.Brush("#0D1117") : Theme.Brush("#EEF1F5");
         _tabStrip.BorderBrush = Theme.Ink(0.07);
         _tabStrip.BorderThickness = new Thickness(0, 0, 0, 1);
+    }
+
+    /// <summary>Daftar host (dengan cari) untuk membuka tab baru. Enter = host teratas.</summary>
+    private Flyout HostPicker()
+    {
+        var search = new TextBox { PlaceholderText = L.T("Cari host…"), Margin = new Thickness(0, 0, 0, 6) };
+        var list = new ListView { IsItemClickEnabled = true, SelectionMode = ListViewSelectionMode.None, MaxHeight = 380 };
+        var empty = Ui.Secondary(L.T("Tidak ada host"), 12.5).With(t => t.Margin = new Thickness(8));
+        var flyout = new Flyout { Content = Ui.Col(0, search, list, empty).With(p => p.Width = 320) };
+        void Open(uniffi.djie_core.Host h) { flyout.Hide(); M.Connect([h.Id]); }
+        void Fill()
+        {
+            var q = search.Text.Trim();
+            list.Items.Clear();
+            // Workspace dulu: sekali klik membuka semua host-nya dalam split
+            foreach (var w in Workspaces.All().Where(w => q.Length == 0 || w.Name.Contains(q, StringComparison.OrdinalIgnoreCase)).OrderBy(w => w.Name, StringComparer.OrdinalIgnoreCase))
+            {
+                var icon = Ui.Icon("\uE8A9", 12, Theme.AccentBrush).With(i => i.VerticalAlignment = VerticalAlignment.Center);
+                var text = Ui.Col(0, Ui.Text(w.Name, 13, FontWeights.Medium),
+                    Ui.Text(L.T("Workspace · {} host", w.HostIds.Length), 11.5, fg: Theme.AccentBrush));
+                list.Items.Add(Ui.Row(10, icon, text).With(r => r.Tag = w));
+            }
+            foreach (var h in M.Hosts.Where(h => q.Length == 0 || h.Title().Contains(q, StringComparison.OrdinalIgnoreCase)
+                         || h.Hostname.Contains(q, StringComparison.OrdinalIgnoreCase) || (h.Group ?? "").Contains(q, StringComparison.OrdinalIgnoreCase))
+                     .OrderBy(h => h.Group ?? "\uffff").ThenBy(h => h.Title(), StringComparer.OrdinalIgnoreCase))
+            {
+                var dot = new Border { Width = 7, Height = 7, CornerRadius = new CornerRadius(4), Background = Theme.Brush(h.Color), VerticalAlignment = VerticalAlignment.Center };
+                var text = Ui.Col(0, Ui.Text(h.Title(), 13, FontWeights.Medium),
+                    Ui.Text((h.Group is { Length: > 0 } g ? g + " · " : "") + h.DisplayAddress(M.HideAddresses), 11.5, fg: Theme.Text2).With(t => t.TextTrimming = TextTrimming.CharacterEllipsis));
+                list.Items.Add(Ui.Row(10, dot, text).With(r => r.Tag = h));
+            }
+            empty.Visibility = list.Items.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        }
+        list.ItemClick += (_, e) =>
+        {
+            if (e.ClickedItem is FrameworkElement { Tag: uniffi.djie_core.Host h }) Open(h);
+            else if (e.ClickedItem is FrameworkElement { Tag: Workspace w }) { flyout.Hide(); M.OpenWorkspace(w); }
+        };
+        search.TextChanged += (_, _) => Fill();
+        search.KeyDown += (_, e) =>
+        {
+            if (e.Key != Windows.System.VirtualKey.Enter || list.Items.FirstOrDefault() is not FrameworkElement { Tag: var tag }) return;
+            e.Handled = true;
+            if (tag is uniffi.djie_core.Host h) Open(h);
+            else if (tag is Workspace w) { flyout.Hide(); M.OpenWorkspace(w); }
+        };
+        flyout.Opened += (_, _) => search.Focus(FocusState.Programmatic);
+        Fill();
+        return flyout;
     }
 
     private static Button TabChip(bool active, UIElement content, Action select, string? tip)
@@ -461,6 +511,11 @@ internal sealed class ShellPage : Grid
         {
             f.Items.Add(new MenuFlyoutSeparator());
             Item(M.Broadcast ? "Matikan broadcast" : "Broadcast ke semua panel", M.ToggleBroadcast);
+            Item("Simpan split sebagai workspace…", () =>
+            {
+                if (M.SplitAsWorkspace("") is { } w) _ = WorkspaceDialog.Show(w, true);
+                else M.Flash(L.T("Split ini hanya berisi terminal lokal"));
+            });
             Item("Keluar dari split", M.Unsplit);
         }
         var b = new DropDownButton
@@ -587,6 +642,90 @@ internal sealed class ShellPage : Grid
             _splitChrome.Add(banner);
         }
         _terminals.Visibility = M.ActiveSessionId == null ? Visibility.Collapsed : Visibility.Visible;
+        RenderSplitHandles();
+    }
+
+    // MARK: Garis bagi split (seret untuk ubah ukuran)
+
+    /// <summary>Pegangan di garis bagi split. Dipakai ulang per jalur simpul supaya tangkapan pointer tidak putus saat panel ditata ulang.</summary>
+    private sealed class SplitHandle : Grid
+    {
+        public readonly bool Vertical;
+        public (double X, double Y, double W, double H) Box;
+        public readonly Border Line;
+
+        public SplitHandle(bool vertical)
+        {
+            Vertical = vertical;
+            Background = new SolidColorBrush(Colors.Transparent);
+            HorizontalAlignment = HorizontalAlignment.Left;
+            VerticalAlignment = VerticalAlignment.Top;
+            ProtectedCursor = Microsoft.UI.Input.InputSystemCursor.Create(vertical ? Microsoft.UI.Input.InputSystemCursorShape.SizeNorthSouth : Microsoft.UI.Input.InputSystemCursorShape.SizeWestEast);
+            Line = new Border { Background = Theme.Brush(Theme.Accent), Opacity = 0, IsHitTestVisible = false };
+            if (vertical) { Line.Height = 2; Line.VerticalAlignment = VerticalAlignment.Center; }
+            else { Line.Width = 2; Line.HorizontalAlignment = HorizontalAlignment.Center; }
+            Children.Add(Line);
+        }
+    }
+
+    private readonly Grid _handleLayer = new();
+    private readonly Dictionary<string, SplitHandle> _handles = [];
+
+    private void RenderSplitHandles()
+    {
+        var divs = M.SplitShape is { } shape ? SplitLayout.Dividers(shape) : [];
+        var keys = divs.Select(d => d.Path + (d.Vertical ? "v" : "h")).ToHashSet();
+        foreach (var k in _handles.Keys.Where(k => !keys.Contains(k)).ToList()) { _handleLayer.Children.Remove(_handles[k]); _handles.Remove(k); }
+        double W = _terminals.ActualWidth, H = _terminals.ActualHeight;
+        const double grip = 8;
+        foreach (var d in divs)
+        {
+            var key = d.Path + (d.Vertical ? "v" : "h");
+            if (!_handles.TryGetValue(key, out var h)) { h = NewSplitHandle(d.Path, d.Vertical); _handles[key] = h; _handleLayer.Children.Add(h); }
+            h.Box = (d.X, d.Y, d.W, d.H);
+            if (d.Vertical)
+            {
+                h.Margin = new Thickness(d.X * W, (d.Y + d.H * d.Ratio) * H - grip / 2, 0, 0);
+                h.Width = d.W * W; h.Height = grip;
+            }
+            else
+            {
+                h.Margin = new Thickness((d.X + d.W * d.Ratio) * W - grip / 2, d.Y * H, 0, 0);
+                h.Width = grip; h.Height = d.H * H;
+            }
+        }
+        _handleLayer.Visibility = _terminals.Visibility;
+    }
+
+    private SplitHandle NewSplitHandle(string path, bool vertical)
+    {
+        var h = new SplitHandle(vertical);
+        var dragging = false;
+        void Show(bool on) => h.Line.Opacity = on ? 0.9 : 0;
+        h.PointerEntered += (_, _) => Show(true);
+        h.PointerExited += (_, _) => { if (!dragging) Show(false); };
+        h.PointerPressed += (_, e) =>
+        {
+            if (!e.GetCurrentPoint(h).Properties.IsLeftButtonPressed) return;
+            dragging = h.CapturePointer(e.Pointer);
+            // Lapisan jadi bisa disentuh selama seret, supaya terminal (WebView2) tidak merebut pointer
+            if (dragging) _handleLayer.Background = new SolidColorBrush(Colors.Transparent);
+            e.Handled = true;
+        };
+        h.PointerMoved += (_, e) =>
+        {
+            if (!dragging) return;
+            var p = e.GetCurrentPoint(_terminals).Position;
+            double W = _terminals.ActualWidth, H = _terminals.ActualHeight;
+            if (W <= 0 || H <= 0) return;
+            var (x, y, w, hh) = h.Box;
+            M.SetSplitRatio(path, vertical ? (p.Y / H - y) / hh : (p.X / W - x) / w);
+            SyncTerminals();
+        };
+        void End() { if (!dragging) return; dragging = false; _handleLayer.Background = null; Show(false); M.ActiveSession?.Focus(); }
+        h.PointerReleased += (_, e) => { h.ReleasePointerCapture(e.Pointer); End(); };
+        h.PointerCaptureLost += (_, _) => End();
+        return h;
     }
 
     private void SetupDropLayer()
@@ -684,6 +823,7 @@ internal sealed class ShellPage : Grid
     {
         var home = M.ActiveSessionId == null;
         _terminals.Visibility = home ? Visibility.Collapsed : Visibility.Visible;
+        _handleLayer.Visibility = _terminals.Visibility;
         if (!home) SyncTerminals();
         _content.Visibility = home ? Visibility.Visible : Visibility.Collapsed;
         if (!home) { _shownHome = false; return; }

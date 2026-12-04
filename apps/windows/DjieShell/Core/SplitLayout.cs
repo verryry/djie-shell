@@ -75,6 +75,30 @@ internal static class SplitLayout
         return t != null && Leaves(t).ToHashSet().SetEquals(set) ? t : Default(ids);
     }
 
+    /// <summary>Semua garis bagi: jalur simpul ("" = akar, "a"/"b" = anak), arah, kotak simpul (0–1), dan rasionya.</summary>
+    public static List<(string Path, bool Vertical, double X, double Y, double W, double H, double Ratio)> Dividers(SplitNode n)
+    {
+        var list = new List<(string, bool, double, double, double, double, double)>();
+        void Walk(SplitNode s, string path, double x, double y, double w, double h)
+        {
+            if (s is not SplitNode.Pair p) return;
+            list.Add((path, p.Vertical, x, y, w, h, p.Ratio));
+            if (p.Vertical) { Walk(p.A, path + "a", x, y, w, h * p.Ratio); Walk(p.B, path + "b", x, y + h * p.Ratio, w, h * (1 - p.Ratio)); }
+            else { Walk(p.A, path + "a", x, y, w * p.Ratio, h); Walk(p.B, path + "b", x + w * p.Ratio, y, w * (1 - p.Ratio), h); }
+        }
+        Walk(n, "", 0, 0, 1, 1);
+        return list;
+    }
+
+    /// <summary>Ubah rasio simpul di <paramref name="path"/> (lihat <see cref="Dividers"/>).</summary>
+    public static SplitNode WithRatio(SplitNode n, string path, double ratio) => n switch
+    {
+        SplitNode.Pair p when path.Length == 0 => p with { Ratio = ratio },
+        SplitNode.Pair p when path[0] == 'a' => p with { A = WithRatio(p.A, path[1..], ratio) },
+        SplitNode.Pair p => p with { B = WithRatio(p.B, path[1..], ratio) },
+        _ => n,
+    };
+
     /// <summary>Kotak tiap panel dalam satuan 0–1 (x, y, lebar, tinggi).</summary>
     public static Dictionary<Guid, (double X, double Y, double W, double H)> Rects(SplitNode n)
     {

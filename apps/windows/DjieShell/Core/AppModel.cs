@@ -305,6 +305,14 @@ internal sealed class AppModel
         if (Environment.GetEnvironmentVariable("DJIE_DEMO_DOCKER") is { Length: > 0 } dk) _ = DemoDocker(dk);
         // DJIE_DEMO_SPLIT=3 : split terminal lokal; DJIE_DEMO_BROADCAST=1; DJIE_DEMO_SPLIT_TYPE = teks diketik di panel aktif
         if (int.TryParse(Environment.GetEnvironmentVariable("DJIE_DEMO_SPLIT"), out var n) && n > 1) _ = DemoSplit(n);
+        // DJIE_DEMO_WORKSPACE=save|open : workspace contoh dari 3 host pertama (susunan kiri + kanan atas/bawah); open = langsung dibuka
+        if (Environment.GetEnvironmentVariable("DJIE_DEMO_WORKSPACE") is "save" or "open" && Hosts.Length >= 3)
+        {
+            var ws = Workspaces.All().FirstOrDefault() ?? new Workspace(Guid.NewGuid().ToString(), "Produksi", [Hosts[0].Id, Hosts[1].Id, Hosts[2].Id], "H0.4(0,V0.5(1,2))");
+            Workspaces.Save(ws);
+            Raise("workspaces");
+            if (Environment.GetEnvironmentVariable("DJIE_DEMO_WORKSPACE") == "open") OpenWorkspace(ws);
+        }
         // DJIE_DEMO_BACKUP_DB="label|engine|port|user|pw|db|host ssh" : koneksi tes + dialog Backup; DJIE_DEMO_BACKUP_RUN=1
         if (Environment.GetEnvironmentVariable("DJIE_DEMO_BACKUP_DB") is { Length: > 0 } bspec && bspec.Split('|') is { Length: 7 } bf)
         {
@@ -931,6 +939,10 @@ internal sealed class AppModel
             foreach (var d in drops.Split(';'))
                 if (d.Split('>', ':') is [var a, var b, var side])
                     DropTab(Sessions[int.Parse(a)].Id, Sessions[int.Parse(b)].Id, Enum.Parse<DropSide>(side));
+            // DJIE_DEMO_RATIOS="=0.3;b=0.7" : jalur simpul (kosong = akar) = rasio
+            foreach (var r in (Environment.GetEnvironmentVariable("DJIE_DEMO_RATIOS") ?? "").Split(';', StringSplitOptions.RemoveEmptyEntries))
+                if (r.Split('=') is [var path, var v]) SetSplitRatio(path, double.Parse(v, System.Globalization.CultureInfo.InvariantCulture));
+            Raise("sessions");
             return;
         }
         OpenLocalTerminal();
@@ -1134,6 +1146,55 @@ internal sealed class AppModel
     /// <summary>Susunan panel hasil seret tab (null = susunan bawaan). Dipangkas otomatis bila panel keluar.</summary>
     private SplitNode? _splitTree;
     public SplitNode? SplitShape => SplitVisible ? SplitLayout.Effective(_splitTree, SplitIds) : null;
+
+    // MARK: Workspace
+
+    /// <summary>Connect semua host workspace sekaligus: 4 pertama dalam split (susunan tersimpan), sisanya tab biasa.</summary>
+    public void OpenWorkspace(Workspace w)
+    {
+        var hosts = w.HostIds.Select(HostById).ToList(); // indeks tetap sejajar dengan HostIds (null = host sudah dihapus)
+        if (hosts.All(h => h == null)) { Flash(L.T("Host di workspace ini sudah tidak ada")); return; }
+        var created = new Dictionary<int, TerminalSession>();
+        for (int i = 0; i < hosts.Count; i++)
+        {
+            if (hosts[i] is not { } h) continue;
+            var s = new TerminalSession(h, KeyById(h.KeyId), HostById(h.JumpHostId), null, this);
+            s.Changed += () => Raise("session");
+            Sessions.Add(s);
+            created[i] = s;
+        }
+        var inSplit = created.Take(MaxSplit).ToList();
+        SplitIds.Clear();
+        _splitTree = null;
+        Broadcast = false;
+        if (inSplit.Count > 1)
+        {
+            SplitIds.AddRange(inSplit.Select(c => c.Value.Id));
+            var tree = Workspaces.Decode(w.Layout, i => inSplit.FirstOrDefault(c => c.Key == i).Value?.Id);
+            // Susunan tersimpan hanya dipakai bila memuat persis panel yang dibuka (host dihapus/diganti → bawaan)
+            if (tree != null && SplitLayout.Leaves(tree).ToHashSet().SetEquals(SplitIds)) _splitTree = tree;
+        }
+        ActiveSessionId = inSplit[0].Value.Id;
+        Raise("sessions");
+    }
+
+    /// <summary>Split yang sedang tampil sebagai workspace baru (hanya panel host; terminal lokal dilewati).</summary>
+    public Workspace? SplitAsWorkspace(string name)
+    {
+        if (SplitShape is not { } shape) return null;
+        var panes = SplitLayout.Leaves(shape).Select(id => Sessions.FirstOrDefault(s => s.Id == id)).OfType<TerminalSession>().Where(s => !s.IsLocal).ToList();
+        if (panes.Count == 0) return null;
+        SplitNode? tree = shape;
+        foreach (var id in SplitLayout.Leaves(shape).Where(id => panes.All(p => p.Id != id)).ToList()) tree = tree == null ? null : SplitLayout.Without(tree, id);
+        var layout = tree is SplitNode.Pair ? Workspaces.Encode(tree, id => panes.FindIndex(p => p.Id == id)) : null;
+        return new Workspace(Guid.NewGuid().ToString(), name, panes.Select(p => p.Host.Id).ToArray(), layout);
+    }
+
+    /// <summary>Geser garis bagi (saat diseret). Tanpa Raise: pemanggil menata ulang panel sendiri agar ringan.</summary>
+    public void SetSplitRatio(string path, double ratio)
+    {
+        if (SplitShape is { } shape) _splitTree = SplitLayout.WithRatio(shape, path, Math.Clamp(ratio, 0.12, 0.88));
+    }
 
     /// <summary>Tab yang diseret dijatuhkan di sisi sebuah panel (atau tab aktif bila belum split): panel itu dibagi dua.</summary>
     public void DropTab(Guid dragged, Guid target, DropSide side)
