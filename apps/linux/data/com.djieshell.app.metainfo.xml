@@ -6,7 +6,7 @@
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>MIT</project_license>
   <description>
-    <p>Djie Shell untuk Linux (beta): vault terenkripsi, daftar host, terminal SSH dan lokal, Keychain SSH key, dan Snippets.</p>
+    <p>Djie Shell untuk Linux, dengan fitur yang sama seperti versi Mac dan Windows: vault terenkripsi, daftar host, terminal SSH dan lokal, Dashboard, SFTP, Docker, Database, Server Lokal, Tim, Kelola Server, port forwarding, Keychain SSH key, Snippets, dan sync Google Drive.</p>
   </description>
   <launchable type="desktop-id">com.djieshell.app.desktop</launchable>
   <url type="homepage">https://github.com/masadjie/djie-shell</url>

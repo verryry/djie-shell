@@ -21,6 +21,7 @@ mod remote_run;
 mod server_info;
 mod shell;
 mod sftp;
+mod sql_target;
 mod ssh;
 mod stack;
 mod team;
@@ -32,6 +33,7 @@ pub use changelog::{changelog, ChangelogItem, ChangelogRelease, ChangelogSection
 pub use error::CoreError;
 pub use docker::{ComposeProject, DockerClient, DockerContainer, DockerDetail, DockerImage, DockerInfo, DockerNetwork, DockerPort, DockerStat, DockerVolume};
 pub use db::{DbCell, DbFilter, DbSession, DbTable, QueryResult};
+pub use sql_target::{CatalogHit, SqlTargetAction, SqlTargetAdvice};
 pub use import::{import_detect, import_parse, ImportFormat, ImportReport, ImportScan, ImportedHost};
 pub use model::{AuthMethod, DbConnection, DbEngine, EnvVar, ForwardKind, Host, HostProxy, PortForward, ProxyKind, SessionLog, Snippet, SshKey, SyncOutcome};
 pub use proxy::proxy_stdio;

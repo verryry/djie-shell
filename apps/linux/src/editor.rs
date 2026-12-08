@@ -113,40 +113,34 @@ pub fn open(ctx: &Ctx, existing: Option<Host>) {
     pass_hint.add_css_class("dim-label");
     let keys: Rc<RefCell<Vec<SshKey>>> = Rc::new(RefCell::new(ctx.keys()));
     let key_row = adw::ComboRow::builder().title(tr!("Pilih SSH key")).build();
-    let gen_key = gtk::Button::builder().icon_name("list-add-symbolic").tooltip_text(tr!("Generate key Ed25519 baru")).valign(gtk::Align::Center).build();
-    gen_key.add_css_class("flat");
-    key_row.add_suffix(&gen_key);
+    let new_key = gtk::Button::builder().icon_name("list-add-symbolic").tooltip_text(tr!("Buat / impor SSH key…")).valign(gtk::Align::Center).build();
+    new_key.add_css_class("flat");
+    key_row.add_suffix(&new_key);
+    // Belum ada key: tombol buat/impor langsung di form
+    let key_empty = adw::ActionRow::builder().title(tr!("Belum ada SSH key")).subtitle(tr!("Buat key baru atau impor dari ~/.ssh tanpa meninggalkan form ini.")).build();
+    let key_empty_btn = gtk::Button::builder().label(tr!("Buat / impor SSH key…")).valign(gtk::Align::Center).build();
+    key_empty_btn.add_css_class("suggested-action");
+    key_empty.add_suffix(&key_empty_btn);
+    key_empty.set_activatable_widget(Some(&key_empty_btn));
+    // Indeks key terakhir yang benar-benar dipilih (item "Buat / impor…" di akhir daftar bukan key)
+    let key_sel = Rc::new(std::cell::Cell::new(0u32));
+    let key_filling = Rc::new(std::cell::Cell::new(false));
     let fill_keys = {
-        let (keys, key_row) = (keys.clone(), key_row.clone());
+        let (keys, key_row, key_sel, key_filling) = (keys.clone(), key_row.clone(), key_sel.clone(), key_filling.clone());
         move |select: Option<String>| {
             let list = keys.borrow();
-            let names: Vec<String> = list.iter().map(|k| format!("{} · {}", k.label, k.key_type)).collect();
-            let none = tr!("Belum ada SSH key");
+            let mut names: Vec<String> = list.iter().map(|k| format!("{} · {}", k.label, k.key_type)).collect();
+            names.push(tr!("Buat / impor SSH key…"));
             let refs: Vec<&str> = names.iter().map(String::as_str).collect();
-            let items: Vec<&str> = if refs.is_empty() { vec![none.as_str()] } else { refs };
-            key_row.set_model(Some(&gtk::StringList::new(&items)));
-            let idx = select.and_then(|id| list.iter().position(|k| k.id == id)).unwrap_or(0);
-            key_row.set_selected(idx as u32);
+            let idx = select.and_then(|id| list.iter().position(|k| k.id == id)).unwrap_or(0) as u32;
+            key_filling.set(true);
+            key_row.set_model(Some(&gtk::StringList::new(&refs)));
+            key_row.set_selected(idx);
+            key_filling.set(false);
+            key_sel.set(idx);
         }
     };
     fill_keys(h.key_id.clone());
-    {
-        let (ctx, keys, fill, host_label) = (ctx.clone(), keys.clone(), fill_keys.clone(), label.clone());
-        gen_key.connect_clicked(move |_| {
-            let Some(v) = ctx.vault() else { return };
-            let name = opt(&host_label.text()).unwrap_or_else(|| "Djie Shell".into());
-            match v.generate_key(format!("{name} key")) {
-                Ok(k) => {
-                    ctx::copy_text(&k.public_key);
-                    ctx.toast(&tr!("Key dibuat · public key disalin ke clipboard"));
-                    *keys.borrow_mut() = ctx.keys();
-                    fill(Some(k.id));
-                    ctx.changed();
-                }
-                Err(e) => ctx.error(e),
-            }
-        });
-    }
     let agent_hint = adw::ActionRow::builder().subtitle(tr!("Memakai SSH agent sistem (mis. ssh-agent, GNOME Keyring, 1Password).")).build();
     agent_hint.add_css_class("dim-label");
     g_cred.add(&username);
@@ -154,14 +148,17 @@ pub fn open(ctx: &Ctx, existing: Option<Host>) {
     g_cred.add(&pass);
     g_cred.add(&pass_hint);
     g_cred.add(&key_row);
+    g_cred.add(&key_empty);
     g_cred.add(&agent_hint);
     let sync_auth = {
-        let (auth, pass, pass_hint, key_row, agent_hint) = (auth.clone(), pass.clone(), pass_hint.clone(), key_row.clone(), agent_hint.clone());
+        let (auth, pass, pass_hint, key_row, key_empty, agent_hint, keys) = (auth.clone(), pass.clone(), pass_hint.clone(), key_row.clone(), key_empty.clone(), agent_hint.clone(), keys.clone());
         move || {
             let s = auth.selected();
+            let none = keys.borrow().is_empty();
             pass.set_visible(s == 0);
             pass_hint.set_visible(s == 0);
-            key_row.set_visible(s == 1);
+            key_row.set_visible(s == 1 && !none);
+            key_empty.set_visible(s == 1 && none);
             agent_hint.set_visible(s == 2);
         }
     };
@@ -180,22 +177,20 @@ pub fn open(ctx: &Ctx, existing: Option<Host>) {
     let jump_refs: Vec<&str> = jump_names.iter().map(String::as_str).collect();
     let jump = combo(&tr!("Host Chaining"), &jump_refs);
     jump.set_subtitle(&tr!("Jump host (ProxyJump)"));
-    if let Some(id) = &h.jump_host_id {
-        if let Some(i) = others.iter().position(|o| &o.id == id) {
+    if let Some(id) = &h.jump_host_id
+        && let Some(i) = others.iter().position(|o| &o.id == id) {
             jump.set_selected(i as u32 + 1);
         }
-    }
     let charset = combo("Charset", &["UTF-8", "ASCII"]);
     charset.set_selected(if h.charset.eq_ignore_ascii_case("ASCII") { 1 } else { 0 });
     let follow_app = tr!("Ikuti tampilan app");
     let mut theme_names = vec![follow_app.as_str()];
     theme_names.extend(theme::TERM_THEMES.iter().map(|t| t.name));
     let term_theme = combo(&tr!("Tema terminal"), &theme_names);
-    if let Some(id) = &h.terminal_theme {
-        if let Some(i) = theme::TERM_THEMES.iter().position(|t| t.id == id) {
+    if let Some(id) = &h.terminal_theme
+        && let Some(i) = theme::TERM_THEMES.iter().position(|t| t.id == id) {
             term_theme.set_selected(i as u32 + 1);
         }
-    }
     let env_text = h.env.iter().map(|e| format!("{}={}", e.name, e.value)).collect::<Vec<_>>().join(", ");
     let env = entry(&tr!("Environment (NAMA=nilai, pisahkan koma)"), &env_text);
     g_adv.add(&fwd);
@@ -373,12 +368,15 @@ pub fn open(ctx: &Ctx, existing: Option<Host>) {
     let subtitle = adw::WindowTitle::new(&if is_new { tr!("Host Baru") } else { tr!("Edit Host") }, &tr!("Vault pribadi"));
     header.set_title_widget(Some(&subtitle));
 
-    // Ctrl+Enter: simpan & connect; Ctrl+S: simpan
+    // Ctrl+Enter: simpan & connect; Ctrl+S: simpan (hanya di form host, bukan di halaman key)
+    let nav = adw::NavigationView::new();
     let keys_ctl = gtk::EventControllerKey::new();
     let s = save.clone();
+    let nav2 = nav.clone();
     keys_ctl.connect_key_pressed(move |_, key, _, mods| {
         use gtk::gdk::{Key, ModifierType};
-        if mods.contains(ModifierType::CONTROL_MASK) {
+        let on_form = nav2.visible_page().and_then(|p| p.tag()).is_none_or(|t| t == "host");
+        if mods.contains(ModifierType::CONTROL_MASK) && on_form {
             if key == Key::Return || key == Key::KP_Enter {
                 s(true);
                 return glib::Propagation::Stop;
@@ -395,7 +393,60 @@ pub fn open(ctx: &Ctx, existing: Option<Host>) {
     let view = adw::ToolbarView::new();
     view.add_top_bar(&header);
     view.set_content(Some(&page));
-    dialog.set_child(Some(&view));
+    // Form host + sub-halaman "SSH key baru" (push/pop: isian form tetap utuh)
+    nav.add(&adw::NavigationPage::builder().title(if is_new { tr!("Host Baru") } else { tr!("Edit Host") }).tag("host").child(&view).build());
+    dialog.set_child(Some(&nav));
+
+    let open_key_page: Rc<dyn Fn()> = {
+        let (ctx, nav, keys, fill, sync, host_label, hostname, auth) =
+            (ctx.clone(), nav.clone(), keys.clone(), fill_keys.clone(), sync_auth.clone(), label.clone(), hostname.clone(), auth.clone());
+        Rc::new(move || {
+            if nav.find_page("new-key").is_some() {
+                return;
+            }
+            let name = opt(&host_label.text()).or_else(|| opt(&hostname.text())).unwrap_or_else(|| "Djie Shell".into());
+            let saved = {
+                let (ctx, nav, keys, fill, sync, auth) = (ctx.clone(), nav.clone(), keys.clone(), fill.clone(), sync.clone(), auth.clone());
+                move |k: SshKey| {
+                    *keys.borrow_mut() = ctx.keys();
+                    fill(Some(k.id));
+                    auth.set_selected(1);
+                    sync();
+                    nav.pop();
+                }
+            };
+            let back = {
+                let nav = nav.clone();
+                move || {
+                    nav.pop();
+                }
+            };
+            nav.push(&crate::keychain::creator_page(&ctx, &format!("{name} key"), saved, back));
+        })
+    };
+    {
+        let o = open_key_page.clone();
+        new_key.connect_clicked(move |_| o());
+        let o = open_key_page.clone();
+        key_empty_btn.connect_clicked(move |_| o());
+        // Item terakhir di daftar key = "Buat / impor SSH key…"
+        let (o, keys, key_sel, key_filling) = (open_key_page.clone(), keys.clone(), key_sel.clone(), key_filling.clone());
+        key_row.connect_selected_notify(move |r| {
+            if key_filling.get() {
+                return;
+            }
+            let n = keys.borrow().len() as u32;
+            if r.selected() >= n {
+                key_filling.set(true);
+                r.set_selected(key_sel.get().min(n.saturating_sub(1)));
+                key_filling.set(false);
+                let o = o.clone();
+                glib::idle_add_local_once(move || o());
+            } else {
+                key_sel.set(r.selected());
+            }
+        });
+    }
     dialog.present(Some(&ctx.window));
     hostname.grab_focus();
 }

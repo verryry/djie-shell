@@ -5,7 +5,7 @@
 # -Dev: build Debug ("Djie Shell Dev", data terpisah dari production) sebagai folder portable tanpa installer:
 #   dist\Djie-Shell-Dev-<arch>\DjieShell.exe
 param(
-    [string]$Version = "0.5.4",
+    [string]$Version = "0.5.6",
     [ValidateSet("ARM64", "x64")] [string[]]$Arch = @("ARM64", "x64"),
     [switch]$Dev
 )

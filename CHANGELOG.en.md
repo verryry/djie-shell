@@ -8,6 +8,31 @@ Indonesian version: [CHANGELOG.md](CHANGELOG.md) · Latest download: [Releases](
 
 ## [Unreleased]
 
+## [0.5.6] — 2026-12-06
+
+### Fixed
+- **Confirmation before deleting**: deleting a host, snippet, port forwarding rule, database connection, or backup file now always asks first. Cancel is the default, and the delete button is red. Some of these used to delete on a single click (macOS, Windows & Linux)
+- **Linux is no longer labeled beta** in the README, website, and app info, since it has the same features as Mac & Windows
+
+## [0.5.5] — 2026-12-06
+
+### New
+- **🎯 Target database in the SQL tab** — a searchable "Database" dropdown always sits above the editor (SQL Server, MySQL, MariaDB). The target is picked automatically: the database clicked in the sidebar, then the last one used on that connection, then the connection's default. The query is read too: if its table exists in only one other database, the target switches there (read queries only); if it exists in several, you choose; `USE db` and `db.schema.table` are followed. Queries that change data (INSERT, UPDATE, DELETE, DROP, …) are never moved automatically and always ask for confirmation showing the connection and database. Query history remembers the database. Idea and first implementation by [@dimasardnsyh](https://github.com/dimasardnsyh) ([#4](https://github.com/masadjie/djie-shell/issues/4), [#5](https://github.com/masadjie/djie-shell/pull/5)) (core, macOS, Windows & Linux)
+- **🔎 Table suggestions from every database** — typing a table name in the SQL tab suggests matches from all accessible databases, with row counts. A table with the same name in several databases (e.g. `d_account` in NayagaOMS_BB and NayagaOMS_Dev) appears once per database, labeled with the database name; picking one from another database switches the target there. Tab / ⏎ picks, ↑↓ moves, Esc closes (macOS, Windows & Linux)
+- **✨ New About page + the Djie family** — a big card with a glowing logo, version, and update/GitHub/website buttons, plus cards for every Djie app: Djie Shell, Djie Clean, Djie Cast and Djie CMS Pro (macOS, Windows & Linux)
+- **🔑 Create an SSH key right from New Host** — choose **Create / import SSH key…** in the host editor to generate an Ed25519 key or import an existing one without leaving the editor; **Back to host** returns to the form with everything you typed still there. The new key is selected and its public key copied to the clipboard (macOS, Windows & Linux)
+- **🐧 Linux on par with macOS & Windows** — the Linux app now has every page the others have: Dashboard of all servers (notifications for servers down / CPU-RAM-disk full), Server Info, Manage Server (processes, systemd services, cron, logs), two-pane SFTP + remote file editor, Database (23 kinds, over an SSH tunnel, backup & restore), Docker (local or over SSH, aligned columns, Compose), split & broadcast, run a command on many servers, Port Forwarding, Known Hosts, Logs, Team, vault sync through Google Drive, autocomplete + sudo password fill, host import from PuTTY/WinSCP/MobaXterm/ssh config/CSV, categorized sidebar, open automatically with the key in the keyring (Secret Service) + auto-lock, Calm/Aurora themes, Donate, and version history (Linux)
+- **⚙️ Settings page on Linux** — the gear button in the sidebar or Ctrl+, replaces the Appearance menu: theme style with previews, light/dark/system mode, language, default terminal theme (Automatic + every theme), terminal font size (Ctrl+0 returns to it, Ctrl+= / Ctrl+− to zoom), autocomplete & command history, auto-lock, and updates. Changes apply right away to open terminal tabs (Linux)
+- **✨ Elegant theme on Linux** — warm charcoal, champagne-gold accent, serif titles; stored alongside the Calm/Aurora choice (Linux)
+- **🖥️ Local Server on Linux** — Nginx + PHP, MySQL, PostgreSQL, and MongoDB are downloaded once (portable x86_64 & aarch64 binaries) and started/stopped from the app; Apache uses the distro package (`apache2` / `httpd`) when installed; open in browser, open in Database, logs, change ports & project folder (core & Linux)
+- **👤 Account page on Linux** — Google account, Drive sync status, vault contents, link to Settings, sign out, or sign out & remove data from this computer (Linux)
+- **🔔 Automatic updates on Linux** — a notification when a new version is on GitHub Releases; when the app runs as an AppImage, **Download & install** fetches the AppImage for your architecture (x86_64/aarch64), replaces the running file, and offers a restart; otherwise it opens the download page (Linux)
+- **Oh My Posh / Starship prompt icons on Linux** — Symbols Nerd Font ships as a terminal fallback, same as Mac & Windows (Linux)
+
+### Fixed
+- **Docker menu no longer goes blank when Docker isn't running** — the whole window used to go empty if Docker Desktop/OrbStack wasn't started, and only recovered after restarting the app. The Docker page now shows "Docker isn't running" with a Try Again button, and connects by itself once Docker is ready. Reported by [@PurwadiPw](https://github.com/PurwadiPw) ([#3](https://github.com/masadjie/djie-shell/issues/3)) (macOS)
+- **Local Server: PostgreSQL stops right away** — Stop now uses a "fast shutdown", so it no longer waits 30 seconds while a Database tab is still connected (core: macOS & Linux)
+
 ## [0.5.4] — 2026-12-03
 
 ### New

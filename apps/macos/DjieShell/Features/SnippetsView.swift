@@ -44,6 +44,7 @@ struct SnippetCard: View {
     let snippet: Snippet
     var onEdit: () -> Void
     var onRun: () -> Void
+    @State private var confirmingDelete = false
 
     var body: some View {
         HoverCard {
@@ -57,7 +58,9 @@ struct SnippetCard: View {
                     Text(snippet.label).font(.system(size: 14, weight: .semibold)).lineLimit(1)
                     Spacer()
                     IconButton(symbol: "pencil", help: L("Edit"), action: onEdit)
-                    IconButton(symbol: "trash", help: L("Hapus"), tint: .red) { model.delete(snippet) }
+                    IconButton(symbol: "trash", help: L("Hapus"), tint: .red) { confirmingDelete = true }
+                        .confirmDelete($confirmingDelete, title: L("Hapus snippet “{}”?", snippet.label),
+                                       message: L("Snippet ini dihapus dari vault dan dari perangkat lain yang tersinkron. Tidak bisa dibatalkan.")) { model.delete(snippet) }
                 }
                 Text(snippet.command)
                     .font(.system(size: 12, design: .monospaced))

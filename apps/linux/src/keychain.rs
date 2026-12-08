@@ -95,14 +95,13 @@ fn delete_dialog(ctx: &Ctx, k: &SshKey, used: usize) {
     d.set_response_appearance("delete", adw::ResponseAppearance::Destructive);
     let (c, id) = (ctx.clone(), k.id.clone());
     d.connect_response(None, move |_, r| {
-        if r == "delete" {
-            if let Some(v) = c.vault() {
+        if r == "delete"
+            && let Some(v) = c.vault() {
                 match v.delete_key(id.clone()) {
                     Ok(()) => c.changed(),
                     Err(e) => c.error(e),
                 }
             }
-        }
     });
     d.present(Some(&ctx.window));
 }
@@ -118,14 +117,13 @@ fn rename_dialog(ctx: &Ctx, k: &SshKey) {
     let (c, id) = (ctx.clone(), k.id.clone());
     d.connect_response(None, move |_, r| {
         let name = e.text().trim().to_string();
-        if r == "ok" && !name.is_empty() {
-            if let Some(v) = c.vault() {
+        if r == "ok" && !name.is_empty()
+            && let Some(v) = c.vault() {
                 match v.rename_key(id.clone(), name) {
                     Ok(()) => c.changed(),
                     Err(e) => c.error(e),
                 }
             }
-        }
     });
     d.present(Some(&ctx.window));
     e2.grab_focus();
@@ -220,11 +218,10 @@ fn import_dialog(ctx: &Ctx) {
                     match std::fs::read_to_string(&path) {
                         Ok(s) => {
                             text.buffer().set_text(&s);
-                            if label.text().is_empty() {
-                                if let Some(n) = path.file_name() {
+                            if label.text().is_empty()
+                                && let Some(n) = path.file_name() {
                                     label.set_text(&n.to_string_lossy());
                                 }
-                            }
                         }
                         Err(e) => text.buffer().set_text(&format!("# {e}")),
                     }
@@ -265,4 +262,208 @@ fn import_dialog(ctx: &Ctx) {
     view.set_content(Some(&page));
     dialog.set_child(Some(&view));
     dialog.present(Some(&ctx.window));
+}
+
+// ---- Buat / impor key di dalam dialog lain (mis. editor host) ----
+
+/// Generate RSA 4096 lewat `ssh-keygen` (core hanya membuat Ed25519), hasilnya private key OpenSSH.
+pub fn generate_rsa_pem(label: &str) -> Result<String, String> {
+    let dir = crate::config::data_dir().join(format!("keygen-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    crate::config::set_mode(&dir, 0o700);
+    let path = dir.join("id_rsa");
+    let clean: String = label.chars().filter(|c| c.is_ascii_graphic()).collect();
+    let comment = if clean.is_empty() { "djie-shell".to_string() } else { format!("{clean}@djie-shell") };
+    let mut cmd = if crate::config::in_flatpak() {
+        let mut c = std::process::Command::new("flatpak-spawn");
+        c.args(["--host", "ssh-keygen"]);
+        c
+    } else {
+        std::process::Command::new("ssh-keygen")
+    };
+    cmd.args(["-q", "-t", "rsa", "-b", "4096", "-N", "", "-C", &comment, "-f"]).arg(&path);
+    let res = match cmd.output() {
+        Ok(o) if o.status.success() => std::fs::read_to_string(&path).map_err(|e| e.to_string()),
+        Ok(o) => Err(String::from_utf8_lossy(&o.stderr).trim().to_string()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(tr!("ssh-keygen tidak ditemukan — pasang paket openssh-client")),
+        Err(e) => Err(e.to_string()),
+    };
+    let _ = std::fs::remove_dir_all(&dir);
+    res
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NewKeyKind {
+    Ed25519,
+    Rsa,
+    Import,
+}
+
+/// Halaman "SSH key baru" untuk `adw::NavigationView`: label, lalu Generate Ed25519 / RSA 4096
+/// atau Import (tempel / pilih file + passphrase). `on_saved` dipanggil dengan key yang tersimpan
+/// di vault (public key sudah disalin ke clipboard); `on_back` = batal tanpa menyimpan.
+pub fn creator_page(ctx: &Ctx, default_label: &str, on_saved: impl Fn(SshKey) + 'static, on_back: impl Fn() + 'static) -> adw::NavigationPage {
+    let page = adw::PreferencesPage::new();
+
+    let g_label = adw::PreferencesGroup::builder().description(tr!("Key disimpan terenkripsi di vault dan langsung dipilih untuk host ini.")).build();
+    let label = adw::EntryRow::builder().title(tr!("Label")).text(default_label).build();
+    g_label.add(&label);
+    page.add(&g_label);
+
+    // Cara membuat: tombol berkelompok
+    let g_kind = adw::PreferencesGroup::builder().title(tr!("Cara")).build();
+    let kinds = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    kinds.add_css_class("linked");
+    kinds.set_halign(gtk::Align::Start);
+    let b_ed = gtk::ToggleButton::with_label(&tr!("Generate Ed25519"));
+    let b_rsa = gtk::ToggleButton::with_label(&tr!("Generate RSA 4096"));
+    let b_imp = gtk::ToggleButton::with_label(&tr!("Import"));
+    b_rsa.set_group(Some(&b_ed));
+    b_imp.set_group(Some(&b_ed));
+    b_ed.set_active(true);
+    for b in [&b_ed, &b_rsa, &b_imp] {
+        kinds.append(b);
+    }
+    g_kind.add(&kinds);
+    let kind_hint = crate::widgets::hint("");
+    kind_hint.set_wrap(true);
+    kind_hint.set_xalign(0.0);
+    kind_hint.set_margin_top(8);
+    g_kind.add(&kind_hint);
+    page.add(&g_kind);
+
+    // Import: tempel atau pilih file + passphrase
+    let g_imp = adw::PreferencesGroup::builder()
+        .title(tr!("Private key"))
+        .description(tr!("Pilih file private key (mis. ~/.ssh/id_ed25519) atau tempel isinya. Format OpenSSH."))
+        .build();
+    let text = gtk::TextView::builder().monospace(true).wrap_mode(gtk::WrapMode::Char).top_margin(10).bottom_margin(10).left_margin(10).right_margin(10).build();
+    let frame = gtk::Frame::new(None);
+    frame.set_child(Some(&gtk::ScrolledWindow::builder().child(&text).min_content_height(160).build()));
+    g_imp.add(&frame);
+    let pick = gtk::Button::builder().halign(gtk::Align::Start).margin_top(8).margin_bottom(8).build();
+    pick.set_child(Some(&adw::ButtonContent::builder().icon_name("folder-open-symbolic").label(tr!("Pilih file…")).build()));
+    g_imp.add(&pick);
+    let pass = adw::PasswordEntryRow::builder().title(tr!("Passphrase (jika ada)")).build();
+    let pass_list = gtk::ListBox::new();
+    pass_list.add_css_class("boxed-list");
+    pass_list.set_selection_mode(gtk::SelectionMode::None);
+    pass_list.append(&pass);
+    g_imp.add(&pass_list);
+    page.add(&g_imp);
+
+    let kind = std::rc::Rc::new(std::cell::Cell::new(NewKeyKind::Ed25519));
+    let save = gtk::Button::with_label(&tr!("Buat key"));
+    save.add_css_class("suggested-action");
+    let sync = {
+        let (kind, kind_hint, g_imp, save, b_rsa, b_imp) = (kind.clone(), kind_hint.clone(), g_imp.clone(), save.clone(), b_rsa.clone(), b_imp.clone());
+        move || {
+            let k = if b_imp.is_active() {
+                NewKeyKind::Import
+            } else if b_rsa.is_active() {
+                NewKeyKind::Rsa
+            } else {
+                NewKeyKind::Ed25519
+            };
+            kind.set(k);
+            g_imp.set_visible(k == NewKeyKind::Import);
+            kind_hint.set_label(&match k {
+                NewKeyKind::Ed25519 => tr!("Membuat pasangan key Ed25519 baru — cepat, aman, dan didukung semua server modern."),
+                NewKeyKind::Rsa => tr!("RSA 4096 untuk server lama yang belum mendukung Ed25519. Dibuat dengan ssh-keygen di komputer ini."),
+                NewKeyKind::Import => tr!("Pakai key yang sudah ada, mis. dari ~/.ssh."),
+            });
+            save.set_label(&if k == NewKeyKind::Import { tr!("Import") } else { tr!("Buat key") });
+        }
+    };
+    sync();
+    for b in [&b_ed, &b_rsa, &b_imp] {
+        let s = sync.clone();
+        b.connect_toggled(move |b| {
+            if b.is_active() {
+                s();
+            }
+        });
+    }
+    {
+        let (ctx, text, label) = (ctx.clone(), text.clone(), label.clone());
+        pick.connect_clicked(move |_| {
+            let fd = gtk::FileDialog::builder().title(tr!("Pilih private key (bukan file .pub)")).modal(true).build();
+            fd.set_initial_folder(Some(&gio::File::for_path(crate::config::home().join(".ssh"))));
+            let (text, label) = (text.clone(), label.clone());
+            fd.open(Some(&ctx.window), gio::Cancellable::NONE, move |res| {
+                let Some(path) = res.ok().and_then(|f| f.path()) else { return };
+                match std::fs::read_to_string(&path) {
+                    Ok(s) => {
+                        text.buffer().set_text(&s);
+                        if let Some(n) = path.file_name() {
+                            label.set_text(&n.to_string_lossy());
+                        }
+                    }
+                    Err(e) => text.buffer().set_text(&format!("# {e}")),
+                }
+            });
+        });
+    }
+
+    let header = adw::HeaderBar::new();
+    header.set_show_back_button(false);
+    let back = gtk::Button::new();
+    back.set_child(Some(&adw::ButtonContent::builder().icon_name("go-previous-symbolic").label(tr!("Kembali ke host")).build()));
+    back.connect_clicked(move |_| on_back());
+    header.pack_start(&back);
+    header.pack_end(&save);
+    let spinner = gtk::Spinner::new();
+    header.pack_end(&spinner);
+
+    let on_saved = std::rc::Rc::new(on_saved);
+    {
+        let ctx = ctx.clone();
+        save.connect_clicked(move |b| {
+            let Some(v) = ctx.vault() else { return };
+            let l = label.text().trim().to_string();
+            let l = if l.is_empty() { "Djie Shell".to_string() } else { l };
+            let done = {
+                let (ctx, on_saved) = (ctx.clone(), on_saved.clone());
+                move |res: Result<SshKey, String>, imported: bool| match res {
+                    Ok(k) => {
+                        ctx::copy_text(&k.public_key);
+                        ctx.toast(&if imported { tr!("Key “{}” diimport · public key disalin ke clipboard", k.label) } else { tr!("Key dibuat · public key disalin ke clipboard") });
+                        ctx.changed();
+                        on_saved(k);
+                    }
+                    Err(e) => ctx.toast(&tr!("Gagal membuat key: {}", e)),
+                }
+            };
+            match kind.get() {
+                NewKeyKind::Ed25519 => done(v.generate_key(l).map_err(|e| crate::i18n::msg(&e.to_string())), false),
+                NewKeyKind::Import => {
+                    let buf = text.buffer();
+                    let pem = buf.text(&buf.start_iter(), &buf.end_iter(), false).to_string();
+                    if pem.trim().is_empty() {
+                        return ctx.toast(&tr!("Tempel private key atau pilih file dulu"));
+                    }
+                    let pp = pass.text().to_string();
+                    done(v.import_key(l, pem, Some(pp).filter(|p| !p.is_empty())).map_err(|e| crate::i18n::msg(&e.to_string())), true);
+                }
+                NewKeyKind::Rsa => {
+                    // ssh-keygen RSA 4096 butuh beberapa detik: jalankan di luar thread UI
+                    b.set_sensitive(false);
+                    spinner.set_spinning(true);
+                    let (b, spinner) = (b.clone(), spinner.clone());
+                    glib::spawn_future_local(async move {
+                        let label2 = l.clone();
+                        let pem = crate::rt::blocking(move || generate_rsa_pem(&label2)).await;
+                        b.set_sensitive(true);
+                        spinner.set_spinning(false);
+                        done(pem.and_then(|pem| v.import_key(l, pem, None).map_err(|e| crate::i18n::msg(&e.to_string()))), false);
+                    });
+                }
+            }
+        });
+    }
+
+    let view = adw::ToolbarView::new();
+    view.add_top_bar(&header);
+    view.set_content(Some(&page));
+    adw::NavigationPage::builder().title(tr!("SSH key baru")).tag("new-key").child(&view).build()
 }

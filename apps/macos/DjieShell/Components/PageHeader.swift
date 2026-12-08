@@ -99,3 +99,15 @@ struct FormSheet<Content: View>: View {
         .frame(width: 480)
     }
 }
+
+extension View {
+    /// Dialog konfirmasi sebelum menghapus. Tombol Batal jadi pilihan aman (Esc/Return), tombol hapus berwarna merah.
+    func confirmDelete(_ isPresented: Binding<Bool>, title: String, message: String, confirm: String = L("Hapus"), perform: @escaping () -> Void) -> some View {
+        confirmationDialog(title, isPresented: isPresented) {
+            Button(confirm, role: .destructive, action: perform)
+            Button(L("Batal"), role: .cancel) {}
+        } message: {
+            Text(message)
+        }
+    }
+}

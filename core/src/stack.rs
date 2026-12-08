@@ -40,7 +40,7 @@ struct Download {
     platform: String,
     version: String,
     url: String,
-    /// "targz" | "zip" | "bin" | "jar-txz"
+    /// "targz" | "tarxz" | "zip" | "bin" | "jar-txz"
     format: String,
     /// Perkiraan ukuran unduhan (MB), untuk ditampilkan sebelum mengunduh.
     size_mb: u32,
@@ -52,6 +52,8 @@ struct Download {
 fn platform() -> &'static str {
     if cfg!(target_os = "macos") {
         if cfg!(target_arch = "aarch64") { "macos-aarch64" } else { "macos-x86_64" }
+    } else if cfg!(target_os = "linux") {
+        if cfg!(target_arch = "aarch64") { "linux-aarch64" } else { "linux-x86_64" }
     } else {
         // Windows ARM menjalankan binari x64 lewat emulasi.
         "windows-x86_64"
@@ -79,11 +81,42 @@ fn builtin_manifest() -> Vec<Download> {
         d("mongodb", "macos-aarch64", "8.0.4", "https://fastdl.mongodb.org/osx/mongodb-macos-arm64-8.0.4.tgz", "targz", 80, ""),
         d("mongodb", "macos-x86_64", "8.0.4", "https://fastdl.mongodb.org/osx/mongodb-macos-x86_64-8.0.4.tgz", "targz", 85, ""),
         d("mongodb", "windows-x86_64", "8.0.4", "https://fastdl.mongodb.org/windows/mongodb-windows-x86_64-8.0.4.zip", "zip", 75, ""),
+        // Linux: binari portabel (glibc). Apache memakai paket distro (apache2 / httpd) bila terpasang.
+        d("nginx", "linux-x86_64", "1.30.5", "https://jirutka.github.io/nginx-binaries/nginx-1.30.5-x86_64-linux", "bin", 7, ""),
+        d("nginx", "linux-aarch64", "1.30.5", "https://jirutka.github.io/nginx-binaries/nginx-1.30.5-aarch64-linux", "bin", 7, ""),
+        d("php", "linux-x86_64", "8.4.8", "https://dl.static-php.dev/static-php-cli/common/php-8.4.8-fpm-linux-x86_64.tar.gz", "targz", 8, ""),
+        d("php", "linux-aarch64", "8.4.8", "https://dl.static-php.dev/static-php-cli/common/php-8.4.8-fpm-linux-aarch64.tar.gz", "targz", 8, ""),
+        d("mysql", "linux-x86_64", "8.4.6", "https://cdn.mysql.com/archives/mysql-8.4/mysql-8.4.6-linux-glibc2.17-x86_64-minimal.tar.xz", "tarxz", 59, ""),
+        d("mysql", "linux-aarch64", "8.4.6", "https://cdn.mysql.com/archives/mysql-8.4/mysql-8.4.6-linux-glibc2.28-aarch64.tar.xz", "tarxz", 870, ""),
+        d("postgres", "linux-x86_64", "17.12", "https://repo1.maven.org/maven2/io/zonky/test/postgres/embedded-postgres-binaries-linux-amd64/17.12.0/embedded-postgres-binaries-linux-amd64-17.12.0.jar", "jar-txz", 14, ""),
+        d("postgres", "linux-aarch64", "17.12", "https://repo1.maven.org/maven2/io/zonky/test/postgres/embedded-postgres-binaries-linux-arm64v8/17.12.0/embedded-postgres-binaries-linux-arm64v8-17.12.0.jar", "jar-txz", 14, ""),
+        d("mongodb", "linux-x86_64", "8.0.4", "https://fastdl.mongodb.org/linux/mongodb-linux-x86_64-ubuntu2204-8.0.4.tgz", "targz", 95, ""),
+        d("mongodb", "linux-aarch64", "8.0.4", "https://fastdl.mongodb.org/linux/mongodb-linux-aarch64-ubuntu2204-8.0.4.tgz", "targz", 89, ""),
     ]
 }
 
 /// Apache bawaan macOS dipakai langsung (tidak perlu diunduh).
 const MAC_HTTPD: &str = "/usr/sbin/httpd";
+
+/// Apache bawaan sistem: macOS selalu punya `/usr/sbin/httpd`; di Linux dari paket distro
+/// (Debian/Ubuntu `apache2`, Fedora/Arch `httpd`). Mengembalikan (program, folder modul).
+fn system_httpd() -> Option<(PathBuf, PathBuf)> {
+    if cfg!(windows) {
+        return None;
+    }
+    if cfg!(target_os = "macos") {
+        return Path::new(MAC_HTTPD).exists().then(|| (PathBuf::from(MAC_HTTPD), PathBuf::from("/usr/libexec/apache2")));
+    }
+    [
+        ("/usr/sbin/apache2", "/usr/lib/apache2/modules"),
+        ("/usr/sbin/httpd", "/usr/lib64/httpd/modules"),
+        ("/usr/sbin/httpd", "/usr/lib/httpd/modules"),
+        ("/usr/bin/httpd", "/usr/lib/httpd/modules"),
+    ]
+    .iter()
+    .find(|(b, m)| Path::new(b).exists() && Path::new(m).is_dir())
+    .map(|(b, m)| (PathBuf::from(b), PathBuf::from(m)))
+}
 
 // ---------- Tipe untuk UI ----------
 
@@ -217,7 +250,7 @@ impl LocalStack {
         names
             .iter()
             .map(|(id, name)| {
-                let system = *id == "apache" && cfg!(target_os = "macos");
+                let system = *id == "apache" && system_httpd().is_some();
                 let dl = inner.manifest.iter().find(|d| d.id == *id && d.platform == platform());
                 let installed = self.installed_version(id);
                 let running = inner.procs.contains_key(service_of(id));
@@ -423,15 +456,13 @@ fn service_name(service: &str) -> &str {
 }
 
 fn mac_httpd_version() -> String {
-    Command::new(MAC_HTTPD)
-        .arg("-v")
-        .output()
-        .ok()
+    system_httpd()
+        .and_then(|(bin, _)| Command::new(bin).arg("-v").output().ok())
         .and_then(|o| {
             let s = String::from_utf8_lossy(&o.stdout).to_string();
             s.split("Apache/").nth(1).map(|v| v.split_whitespace().next().unwrap_or("").to_string())
         })
-        .unwrap_or_else(|| "bawaan macOS".into())
+        .unwrap_or_else(|| if cfg!(target_os = "macos") { "bawaan macOS".into() } else { "bawaan sistem".into() })
 }
 
 // ---------- Unduh & ekstrak ----------
@@ -487,6 +518,19 @@ fn install_archive(root: &Path, id: &str, dl: &Download, file: &Path) -> Result<
                 let mut ar = tar::Archive::new(gz);
                 ar.set_preserve_permissions(true);
                 ar.unpack(&tmp).map_err(|e| err(format!("gagal mengekstrak {id}: {e}")))?;
+            }
+            "tarxz" => {
+                let tar_path = tmp.with_extension("tar");
+                {
+                    let mut input = std::io::BufReader::new(fs::File::open(file)?);
+                    let mut out = std::io::BufWriter::new(fs::File::create(&tar_path)?);
+                    lzma_rs::xz_decompress(&mut input, &mut out).map_err(|e| err(format!("gagal membuka arsip {id}: {e:?}")))?;
+                }
+                let mut ar = tar::Archive::new(fs::File::open(&tar_path)?);
+                ar.set_preserve_permissions(true);
+                let r = ar.unpack(&tmp).map_err(|e| err(format!("gagal mengekstrak {id}: {e}")));
+                let _ = fs::remove_file(tar_path);
+                r?;
             }
             "zip" => unzip(file, &tmp)?,
             "jar-txz" => {
@@ -594,7 +638,7 @@ impl LocalStack {
             other => vec![other],
         };
         need.into_iter()
-            .filter(|id| !(*id == "apache" && cfg!(target_os = "macos") && Path::new(MAC_HTTPD).exists()))
+            .filter(|id| !(*id == "apache" && system_httpd().is_some()))
             .filter(|id| self.installed_version(id).is_none())
             .map(str::to_string)
             .collect()
@@ -817,14 +861,19 @@ impl StackRef {
         let conf = self.root.join("conf");
         fs::write(conf.join("apache-mime.types"), APACHE_MIME)?;
         let p = |x: &Path| cfg_path(x);
-        let (server_root, modules, mods) = if cfg!(windows) {
-            (self.app("apache"), "modules", vec!["authz_core", "dir", "mime", "log_config", "rewrite", "proxy", "proxy_fcgi", "autoindex", "alias", "headers", "setenvif", "env"])
-        } else {
-            (PathBuf::from("/usr"), "libexec/apache2", vec!["mpm_event", "unixd", "authz_core", "dir", "mime", "log_config", "rewrite", "proxy", "proxy_fcgi", "autoindex", "alias", "headers", "setenvif", "env"])
+        let sys = system_httpd();
+        let (server_root, modules, mods) = match (&sys, cfg!(windows)) {
+            (_, true) => (self.app("apache"), PathBuf::from("modules"), vec!["authz_core", "dir", "mime", "log_config", "rewrite", "proxy", "proxy_fcgi", "autoindex", "alias", "headers", "setenvif", "env"]),
+            (Some((_, m)), false) => (PathBuf::from("/usr"), m.clone(), vec!["mpm_event", "unixd", "authz_core", "dir", "mime", "log_config", "rewrite", "proxy", "proxy_fcgi", "autoindex", "alias", "headers", "setenvif", "env"]),
+            (None, false) => return Err(err("Apache tidak ditemukan; pasang paket apache2/httpd dari distro atau pakai Nginx")),
         };
         let mut c = format!("ServerRoot \"{}\"\n", p(&server_root));
         for m in mods {
-            c.push_str(&format!("LoadModule {m}_module {modules}/mod_{m}.so\n"));
+            // Modul yang dikompilasi statis (mis. unixd/log_config di Debian) tidak punya file .so.
+            let so = if modules.is_absolute() { modules.join(format!("mod_{m}.so")) } else { server_root.join(&modules).join(format!("mod_{m}.so")) };
+            if so.exists() {
+                c.push_str(&format!("LoadModule {m}_module {}\n", p(&so)));
+            }
         }
         c.push_str(&format!(
             "Listen 127.0.0.1:{port}\nServerName localhost\nPidFile \"{pid}\"\n{runtime}DocumentRoot \"{root}\"\n<Directory \"{root}\">\n  Options Indexes FollowSymLinks\n  AllowOverride All\n  Require all granted\n</Directory>\nDirectoryIndex index.php index.html index.htm\nTypesConfig \"{mime}\"\nErrorLog \"{err}\"\nLogFormat \"%h %l %u %t \\\"%r\\\" %>s %b\" common\nCustomLog \"{access}\" common\n<FilesMatch \"\\.php$\">\n  SetHandler \"proxy:fcgi://127.0.0.1:{php}\"\n</FilesMatch>\n",
@@ -839,7 +888,10 @@ impl StackRef {
         ));
         let file = conf.join("httpd.conf");
         fs::write(&file, c)?;
-        let bin = if cfg!(windows) { self.app("apache").join("bin").join("httpd.exe") } else { PathBuf::from(MAC_HTTPD) };
+        let bin = match sys {
+            Some((b, _)) if !cfg!(windows) => b,
+            _ => self.app("apache").join("bin").join("httpd.exe"),
+        };
         let mut cmd = Command::new(bin);
         cmd.arg("-f").arg(&file);
         if !cfg!(windows) {
@@ -944,6 +996,16 @@ impl StackRef {
                     let _ = c.status();
                 }
                 _ => {}
+            }
+        }
+        // PostgreSQL: SIGINT = "fast shutdown" (putuskan klien yang masih tersambung, mis. tab Database);
+        // SIGTERM hanya "smart shutdown" yang menunggu semua klien keluar.
+        #[cfg(unix)]
+        if service == "postgres"
+            && let Some(c) = children.first()
+        {
+            unsafe {
+                libc::kill(c.id() as i32, libc::SIGINT);
             }
         }
         for c in children.iter_mut().rev() {
@@ -1075,7 +1137,7 @@ mod tests {
     #[test]
     fn manifest_covers_every_platform() {
         let m = builtin_manifest();
-        for p in ["macos-aarch64", "macos-x86_64", "windows-x86_64"] {
+        for p in ["macos-aarch64", "macos-x86_64", "windows-x86_64", "linux-x86_64", "linux-aarch64"] {
             for id in ["nginx", "php", "mysql", "postgres", "mongodb"] {
                 assert!(m.iter().any(|d| d.id == id && d.platform == p), "{id} {p}");
             }

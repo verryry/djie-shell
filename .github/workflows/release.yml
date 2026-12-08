@@ -145,6 +145,6 @@ jobs:
             Download installer di bawah:
             - **macOS** (Apple Silicon & Intel): `.dmg`
             - **Windows 10/11**: `-Windows-x64-Setup.exe` untuk PC biasa, `-Windows-arm64-Setup.exe` untuk PC ARM (mis. Snapdragon)
-            - **Linux (beta)**: `Djie-Shell-Linux-x86_64.AppImage` atau `-aarch64.AppImage` — `chmod +x` lalu jalankan (glibc 2.39+, mis. Ubuntu 24.04 / Fedora 40)
+            - **Linux**: `Djie-Shell-Linux-x86_64.AppImage` atau `-aarch64.AppImage` — `chmod +x` lalu jalankan (glibc 2.39+, mis. Ubuntu 24.04 / Fedora 40)
 
             App belum ditandatangani sertifikat berbayar — lihat panduan "Install" di website untuk cara membukanya.

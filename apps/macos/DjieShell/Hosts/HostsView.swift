@@ -179,6 +179,7 @@ struct HostTile: View {
 
     @State private var hover = false
     @State private var mouse: CGPoint = .zero
+    @State private var confirmingDelete = false
 
     private var color: Color { Color(hex: host.color) }
     private var selected: Bool { model.selection.contains(host.id) }
@@ -212,6 +213,8 @@ struct HostTile: View {
             if NSEvent.modifierFlags.contains(.command) || !model.selection.isEmpty { toggle() }
         })
         .contextMenu { menu }
+        .confirmDelete($confirmingDelete, title: L("Hapus host “{}”?", host.title),
+                       message: L("Host ini dihapus dari vault beserta pengaturannya, juga di perangkat lain yang tersinkron. Tidak bisa dibatalkan.")) { model.delete(host) }
     }
 
     private var radius: CGFloat { layout == .grid ? 16 : 12 }
@@ -456,7 +459,7 @@ struct HostTile: View {
         }
         if !host.isTeam {
             Divider()
-            Button(L("Hapus"), role: .destructive) { model.delete(host) }
+            Button(L("Hapus…"), role: .destructive) { confirmingDelete = true }
         }
     }
 

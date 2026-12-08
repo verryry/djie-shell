@@ -2,16 +2,41 @@
 
 #[macro_use]
 mod i18n;
+mod about;
+mod account;
+mod admin;
+mod autocomplete;
+mod autolock;
+mod dashboard;
+mod database;
+mod docker;
+mod donate;
+mod import;
+mod remote_edit;
+mod rt;
+mod secrets;
+mod settings;
+mod run_many;
+mod sftp;
+mod server_info;
+mod widgets;
 mod config;
 mod ctx;
 mod editor;
+mod forwarding;
+mod google;
+mod history;
 mod hosts;
 mod keychain;
+mod localserver;
 mod onboarding;
 mod page;
 mod snippets;
+mod sync;
+mod team;
 mod terminal;
 mod theme;
+mod updater;
 mod window;
 
 use adw::prelude::*;
@@ -49,10 +74,28 @@ fn main() -> gtk::glib::ExitCode {
         unsafe { std::env::remove_var("GTK_THEME") };
     }
 
-    let app = adw::Application::builder().application_id(config::APP_ID).build();
+    // Redirect login Google (skema URL) dibuka browser → diteruskan ke instance yang jalan (sinyal open)
+    let app = adw::Application::builder().application_id(config::APP_ID).flags(gtk::gio::ApplicationFlags::HANDLES_OPEN).build();
+    app.connect_open(|app, files, _| {
+        if app.active_window().is_none() {
+            window::build(app);
+        }
+        for f in files {
+            google::handle_redirect(&f.uri());
+        }
+        if let Some(w) = app.active_window() {
+            w.present();
+        }
+    });
     app.connect_startup(|_| {
         gtk::Window::set_default_icon_name(config::APP_ID);
         theme::load_css();
+        theme::install_symbol_font();
+    });
+    // Tunnel ssh -N ikut berhenti saat app ditutup
+    app.connect_shutdown(|_| {
+        forwarding::stop_all();
+        localserver::stop_all();
     });
     app.connect_activate(|app| {
         if let Some(w) = app.active_window() {
@@ -61,5 +104,7 @@ fn main() -> gtk::glib::ExitCode {
             window::build(app);
         }
     });
-    app.run_with_args(&args[..1])
+    // Argumen lain (opsi GTK, dsb.) tidak diteruskan; URL redirect login Google diteruskan
+    let pass: Vec<String> = args.iter().take(1).chain(args.iter().skip(1).filter(|a| a.starts_with(&google::scheme()))).cloned().collect();
+    app.run_with_args(&pass)
 }

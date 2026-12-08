@@ -8,6 +8,7 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using uniffi.djie_core;
+using Point = Windows.Foundation.Point;
 
 namespace DjieShell.Views;
 
@@ -217,9 +218,20 @@ internal sealed class AccountPage : PageBase
     }
 }
 
-/// <summary>Tentang Djie Shell.</summary>
+/// <summary>Tentang Djie Shell: hero, keluarga produk Djie, riwayat versi, tautan & donasi.</summary>
 internal sealed class AboutPage : PageBase
 {
+    /// <summary>Produk Djie (logo di Assets/products). <c>Current</c> = app ini.</summary>
+    private sealed record Product(string Name, string Description, string[] Platforms, string Url, string Logo, bool Current = false);
+
+    private static Product[] Products =>
+    [
+        new("Djie Shell", L.T("SSH client untuk Mac, Windows & Linux"), ["Mac", "Windows", "Linux"], Config.Website, "djie-shell.png", true),
+        new("Djie Clean", L.T("Pembersih & perawatan Mac, gratis"), ["macOS"], "https://masadjie.github.io/djie-clean/", "djie-clean.png"),
+        new("Djie Cast", L.T("Mirror & kontrol HP Android/iOS dari komputer"), ["Mac", "Windows"], "https://masadjie.github.io/djie-cast/", "djie-cast.png"),
+        new("Djie CMS Pro", L.T("CMS modern untuk portal berita & website (self-hosted)"), ["Web"], "https://github.com/masadjie/djie-cms-pro", "djie-cms-pro.png"),
+    ];
+
     public AboutPage() : base("update")
     {
         Render();
@@ -228,13 +240,17 @@ internal sealed class AboutPage : PageBase
     protected override void Render()
     {
         Children.Clear();
-        var logo = new Image { Source = new BitmapImage(new Uri("ms-appx:///Assets/logo.png")), Width = 96, Height = 96 };
-        var title = Ui.Text("Djie Shell", 34, FontWeights.ExtraBold).With(t => t.HorizontalAlignment = HorizontalAlignment.Center);
-        var tagline = Ui.Text(L.T("Semua servermu, satu terminal."), 14, fg: Theme.Text2, mono: true).With(t => t.HorizontalAlignment = HorizontalAlignment.Center);
-        var badges = Ui.Row(8, Ui.Badge(L.T("VERSI {}", Config.Version)), Ui.Badge($"CORE {uniffi.djie_core.DjieCoreMethods.CoreVersion()}", Theme.Accent2), Ui.Badge("MIT", Theme.Accent3));
-        badges.HorizontalAlignment = HorizontalAlignment.Center;
-        var desc = Ui.Secondary(L.T("SSH client native untuk Windows & macOS — gratis, tanpa iklan, tanpa server. Host, SSH key, dan snippet dienkripsi di perangkatmu dan tersinkron lewat Google Drive milikmu sendiri."), 13.5, true)
-            .With(t => { t.TextAlignment = TextAlignment.Center; t.MaxWidth = 540; t.HorizontalAlignment = HorizontalAlignment.Center; });
+        var hero = Hero();
+        var family = Family();
+
+        var info = Ui.Col(0,
+            InfoRow(L.T("Dibuat oleh"), "Adjie Kurniawan"), InfoRow(L.T("Antarmuka"), L.T("WinUI 3 (native Windows)")),
+            InfoRow(L.T("Inti"), L.T("djie-core · Rust (vault, sync, keychain)")), InfoRow(L.T("Enkripsi"), "Argon2id + XChaCha20-Poly1305"),
+            InfoRow("Terminal", "xterm.js · ConPTY · OpenSSH"), InfoRow("Sync", "Google Drive (appDataFolder), zero-knowledge", true));
+        var infoCard = Ui.Card(info, 4);
+
+        var changes = ChangelogPanel.Build().With(c => ((FrameworkElement)c).MaxWidth = double.PositiveInfinity);
+
         var links = Ui.Row(10,
             Ui.Secondary("Website", G.Globe, () => Ui.Open(Config.Website)),
             Ui.Secondary("GitHub", G.Code, () => Ui.Open(Config.GitHub)),
@@ -242,27 +258,162 @@ internal sealed class AboutPage : PageBase
             Ui.Secondary(L.T("Laporkan bug"), G.Bug, () => Ui.Open(Config.Issues)));
         links.HorizontalAlignment = HorizontalAlignment.Center;
 
-        UIElement update = M.Update is { } u
-            ? Ui.Row(10, Ui.Icon(G.Sparkle, 14, Theme.BrandGradient), Ui.Text(L.T("Versi {} tersedia", u.Version), 13, FontWeights.SemiBold), Ui.Primary(L.T("Update sekarang"), G.Download, () => _ = M.InstallUpdate()))
-            : Ui.Row(10, Ui.Icon(G.Check, 14, Theme.AccentBrush), Ui.Text(L.T("Kamu memakai versi terbaru yang diketahui"), 13), Ui.Secondary(L.T("Periksa"), null, () => _ = M.CheckForUpdates(true)));
-        if (update is FrameworkElement fu) fu.HorizontalAlignment = HorizontalAlignment.Center;
+        // Donasi
+        var donate = Ui.Card(Ui.Columns("Auto,*,Auto", 14,
+            Ui.TintIcon(G.Heart, "#F0616D", 40, 17, 11),
+            Ui.Col(3, Ui.Text(L.T("Suka Djie Shell?"), 14, FontWeights.SemiBold),
+                Ui.Secondary(L.T("Semua produk Djie dibuat sendiri dan dibagikan gratis. Traktir kopi lewat Saweria supaya fitur berikutnya lahir lebih cepat."), 12.5, true)),
+            Ui.Primary(L.T("Dukung"), G.Heart, () => M.Navigate(Section.Donate))), 16, 14);
 
-        var info = Ui.Col(0,
-            InfoRow(L.T("Dibuat oleh"), "Adjie Kurniawan"), InfoRow(L.T("Antarmuka"), L.T("WinUI 3 (native Windows)")),
-            InfoRow(L.T("Inti"), L.T("djie-core · Rust (vault, sync, keychain)")), InfoRow(L.T("Enkripsi"), "Argon2id + XChaCha20-Poly1305"),
-            InfoRow("Terminal", "xterm.js · ConPTY · OpenSSH"), InfoRow("Sync", "Google Drive (appDataFolder), zero-knowledge", true));
-        var infoCard = Ui.Card(info, 4).With(c => { c.MaxWidth = 560; c.HorizontalAlignment = HorizontalAlignment.Center; });
         var legal = Ui.Row(14,
             Ui.Plain(Ui.Text(L.T("Kebijakan Privasi"), 12, fg: Theme.AccentBrush), () => Ui.Open(Config.Privacy)),
             Ui.Plain(Ui.Text(L.T("Syarat Layanan"), 12, fg: Theme.AccentBrush), () => Ui.Open(Config.Terms)));
         legal.HorizontalAlignment = HorizontalAlignment.Center;
         var copy = Ui.Text(L.T("© 2026 Adjie Kurniawan · Lisensi MIT"), 11, fg: Theme.Text3).With(t => t.HorizontalAlignment = HorizontalAlignment.Center);
 
-        var changes = ChangelogPanel.Build().With(c => ((FrameworkElement)c).HorizontalAlignment = HorizontalAlignment.Center);
-        var col = Ui.Col(18, logo, title, tagline, badges, desc, links, update, infoCard, changes, legal, copy);
-        col.Padding = new Thickness(0, 24, 0, 24);
+        var col = Ui.Col(22, hero, family, infoCard, changes, links, donate, legal, copy);
+        col.MaxWidth = 820;
+        col.HorizontalAlignment = HorizontalAlignment.Stretch;
+        col.Padding = new Thickness(0, 4, 0, 24);
         for (int i = 0; i < col.Children.Count; i++) Ui.StaggerIn(col.Children[i], i);
         Children.Add(Ui.Scroll(col));
+    }
+
+    /// <summary>Hero: logo besar dengan cahaya aksen, nama, versi, tagline, dan tombol utama.
+    /// Warna diambil dari Theme sehingga ikut gaya Tenang/Elegan/Aurora dan mode terang/gelap.</summary>
+    private FrameworkElement Hero()
+    {
+        var dark = Theme.Dark;
+        var hero = new Grid { CornerRadius = new CornerRadius(22), Background = Theme.Card, BorderBrush = Theme.CardStroke, BorderThickness = new Thickness(1) };
+
+        // Lapisan 1: rona aksen lembut dari atas (Aurora: gradien tiga warna)
+        var wash = new LinearGradientBrush { StartPoint = new Point(0, 0), EndPoint = new Point(Theme.Calm ? 0 : 1, 1) };
+        if (Theme.Calm)
+        {
+            wash.GradientStops.Add(new GradientStop { Color = Theme.Hex(Theme.Accent, (byte)(dark ? 34 : 26)), Offset = 0 });
+            wash.GradientStops.Add(new GradientStop { Color = Theme.Hex(Theme.Accent, 0), Offset = 0.75 });
+        }
+        else
+        {
+            wash.GradientStops.Add(new GradientStop { Color = Theme.Hex(Theme.Accent, (byte)(dark ? 46 : 34)), Offset = 0 });
+            wash.GradientStops.Add(new GradientStop { Color = Theme.Hex(Theme.Accent2, (byte)(dark ? 30 : 22)), Offset = 0.5 });
+            wash.GradientStops.Add(new GradientStop { Color = Theme.Hex(Theme.Accent3, (byte)(dark ? 34 : 24)), Offset = 1 });
+        }
+        hero.Children.Add(new Border { Background = wash, CornerRadius = new CornerRadius(22) });
+
+        // Lapisan 2: logo dengan cahaya aksen di belakangnya
+        var glow = new Microsoft.UI.Xaml.Shapes.Ellipse
+        {
+            Width = 230, Height = 230, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
+            Fill = new RadialGradientBrush
+            {
+                Center = new Point(0.5, 0.5), GradientOrigin = new Point(0.5, 0.5), RadiusX = 0.5, RadiusY = 0.5,
+                GradientStops =
+                {
+                    new GradientStop { Color = Theme.Hex(Theme.Accent, (byte)(dark ? 120 : 90)), Offset = 0 },
+                    new GradientStop { Color = Theme.Hex(Theme.Calm ? Theme.Accent : Theme.Accent3, (byte)(dark ? 40 : 28)), Offset = 0.55 },
+                    new GradientStop { Color = Theme.Hex(Theme.Accent, 0), Offset = 1 },
+                }
+            }
+        };
+        var logo = new Image
+        {
+            Source = new BitmapImage(new Uri("ms-appx:///Assets/logo.png")), Width = 120, Height = 120,
+            HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center
+        };
+        var logoHost = new Grid { Width = 230, Height = 190, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 0, 0, -18) };
+        logoHost.Children.Add(glow);
+        logoHost.Children.Add(logo);
+        Ui.Float(logo);
+
+        var title = Ui.Title("Djie Shell", 44).With(t => t.HorizontalAlignment = HorizontalAlignment.Center);
+        var version = new Border
+        {
+            Background = Theme.Brush(Theme.Accent, dark ? 0.16 : 0.12), BorderBrush = Theme.Brush(Theme.Accent, 0.4), BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(12), Padding = new Thickness(10, 3, 10, 4), VerticalAlignment = VerticalAlignment.Center,
+            Child = Ui.Text("v" + Config.Version, 12, FontWeights.SemiBold, Theme.AccentBrush, mono: true)
+        };
+        var badges = Ui.Row(8, version, Ui.Pill($"core {DjieCoreMethods.CoreVersion()}"), Ui.Pill("MIT"), Ui.Pill("Open source"));
+        badges.HorizontalAlignment = HorizontalAlignment.Center;
+        var tagline = Ui.Text(L.T("SSH client untuk Mac, Windows & Linux — gratis & open source"), 15, fg: Theme.Text2, wrap: true)
+            .With(t => { t.TextAlignment = TextAlignment.Center; t.HorizontalAlignment = HorizontalAlignment.Center; t.MaxWidth = 520; });
+
+        UIElement updateBtn = M.Update is { } u
+            ? Ui.Primary(L.T("Update ke {}", u.Version), G.Download, () => _ = M.InstallUpdate(), large: true)
+            : Ui.Primary(L.T("Periksa pembaruan"), G.Sync, () => _ = M.CheckForUpdates(true), large: true);
+        Button Ghost(string text, string glyph, string url) => Ui.Secondary(text, glyph, () => Ui.Open(url))
+            .With(b => { b.Padding = new Thickness(16, 10, 16, 10); b.CornerRadius = new CornerRadius(10); });
+        var buttons = Ui.Row(10, updateBtn, Ghost("GitHub", G.Code, Config.GitHub), Ghost("Website", G.Globe, Config.Website));
+        buttons.HorizontalAlignment = HorizontalAlignment.Center;
+
+        var status = M.Update is { } nu
+            ? Ui.Row(6, Ui.Icon(G.Sparkle, 12, Theme.AccentBrush), Ui.Text(L.T("Versi {} tersedia", nu.Version), 12, FontWeights.SemiBold, Theme.AccentBrush))
+            : Ui.Row(6, Ui.Icon(G.Check, 12, Theme.Text3), Ui.Text(L.T("Kamu memakai versi terbaru yang diketahui"), 12, fg: Theme.Text3));
+        status.HorizontalAlignment = HorizontalAlignment.Center;
+
+        var content = Ui.Col(12, logoHost, title, badges, tagline, buttons, status);
+        content.Padding = new Thickness(28, 18, 28, 30);
+        content.HorizontalAlignment = HorizontalAlignment.Center;
+        hero.Children.Add(content);
+        return hero;
+    }
+
+    /// <summary>"Keluarga Djie": kartu produk dalam grid yang menyesuaikan lebar (2 kolom saat lebar, 1 saat sempit).</summary>
+    private FrameworkElement Family()
+    {
+        var head = Ui.Col(3,
+            Ui.Text(L.T("Keluarga Djie"), 18, FontWeights.Bold).With(t => t.FontFamily = Theme.TitleFont),
+            Ui.Secondary(L.T("Produk Djie lainnya — semuanya gratis, dibuat oleh Adjie Kurniawan."), 13, true));
+        var cards = Products.Select(ProductCard).ToList();
+        var grid = new Grid { ColumnSpacing = 12, RowSpacing = 12 };
+        var columns = 0;
+        void Layout(int n)
+        {
+            if (n == columns) return;
+            columns = n;
+            grid.Children.Clear();
+            grid.ColumnDefinitions.Clear();
+            grid.RowDefinitions.Clear();
+            for (var c = 0; c < n; c++) grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            for (var r = 0; r < (cards.Count + n - 1) / n; r++) grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            for (var i = 0; i < cards.Count; i++)
+            {
+                Grid.SetColumn(cards[i], i % n);
+                Grid.SetRow(cards[i], i / n);
+                grid.Children.Add(cards[i]);
+            }
+        }
+        Layout(2);
+        grid.SizeChanged += (_, e) => Layout(e.NewSize.Width >= 600 ? 2 : 1);
+        return Ui.Col(12, head, grid);
+    }
+
+    private static FrameworkElement ProductCard(Product p)
+    {
+        var logo = new Border
+        {
+            Width = 56, Height = 56, CornerRadius = new CornerRadius(14), VerticalAlignment = VerticalAlignment.Top,
+            Background = new ImageBrush { ImageSource = new BitmapImage(new Uri("ms-appx:///Assets/products/" + p.Logo)), Stretch = Stretch.UniformToFill },
+            BorderBrush = Theme.Ink(0.08), BorderThickness = new Thickness(1)
+        };
+        var name = Ui.Row(8, Ui.Text(p.Name, 15, FontWeights.SemiBold), p.Current ? Ui.Badge(L.T("Sedang dipakai")) : null);
+        var desc = Ui.Secondary(p.Description, 12.5, true).With(t => t.MaxLines = 2);
+        var chips = Ui.Row(6);
+        foreach (var pl in p.Platforms) chips.Children.Add(Ui.Pill(pl));
+        var open = Ui.Secondary(L.T("Buka"), G.Link, () => Ui.Open(p.Url));
+        ToolTipService.SetToolTip(open, p.Url);
+        var footer = Ui.Columns("*,Auto", 8, chips, open);
+        var body = Ui.Col(6, name, desc, footer.With(f => f.Margin = new Thickness(0, 4, 0, 0)));
+        var card = Ui.HoverCard(Ui.Columns("Auto,*", 14, logo, body), 16, 14);
+        card.HorizontalAlignment = HorizontalAlignment.Stretch;
+        card.VerticalAlignment = VerticalAlignment.Stretch;
+        if (p.Current)
+        {
+            card.BorderBrush = Theme.Brush(Theme.Accent, 0.45);
+            card.PointerExited += (_, _) => card.BorderBrush = Theme.Brush(Theme.Accent, 0.45);
+        }
+        Ui.HoverLift(card);
+        return card;
     }
 
     private static UIElement InfoRow(string label, string value, bool last = false) => new Border

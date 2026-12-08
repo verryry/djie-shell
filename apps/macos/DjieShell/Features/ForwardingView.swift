@@ -37,6 +37,7 @@ struct ForwardRow: View {
     @AppStorage(PrivacyKeys.hideAddresses) private var hideAddresses = true
     let forward: PortForward
     var onEdit: () -> Void
+    @State private var confirmingDelete = false
 
     private var state: TunnelManager.State? { model.tunnels.states[forward.id] }
     private var running: Bool { model.tunnels.isRunning(forward.id) }
@@ -70,7 +71,9 @@ struct ForwardRow: View {
                 Spacer()
                 StatusPill(state: state)
                 IconButton(symbol: "pencil", help: L("Edit"), action: onEdit)
-                IconButton(symbol: "trash", help: L("Hapus"), tint: .red) { model.delete(forward) }
+                IconButton(symbol: "trash", help: L("Hapus"), tint: .red) { confirmingDelete = true }
+                    .confirmDelete($confirmingDelete, title: L("Hapus port forwarding “{}”?", forward.label),
+                                   message: running ? L("Tunnel yang sedang jalan akan dihentikan, lalu aturannya dihapus. Tidak bisa dibatalkan.") : L("Aturan port forwarding ini dihapus. Tidak bisa dibatalkan.")) { model.delete(forward) }
                 Toggle("", isOn: Binding(get: { running }, set: { _ in model.toggleTunnel(forward) }))
                     .toggleStyle(.switch)
                     .labelsHidden()

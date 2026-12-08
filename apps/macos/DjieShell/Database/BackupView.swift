@@ -228,6 +228,7 @@ struct BackupSheet: View {
     @Environment(\.dismiss) private var dismiss
     let db: DbConnection
     @State private var restoring: BackupModel.Item?
+    @State private var trashing: BackupModel.Item?
 
     var body: some View {
         let backups = model.backups
@@ -346,7 +347,11 @@ struct BackupSheet: View {
             Text(ByteCountFormatter.string(fromByteCount: item.size, countStyle: .file)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             Button(L("Pulihkan")) { restoring = item }.buttonStyle(SecondaryButtonStyle()).disabled(busy)
             IconButton(symbol: "magnifyingglass", help: L("Tampilkan di Finder")) { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: item.path)]) }
-            IconButton(symbol: "trash", help: L("Pindahkan ke Trash"), tint: Color(hex: "#F0616D")) { model.backups.delete(item) }
+            IconButton(symbol: "trash", help: L("Pindahkan ke Trash"), tint: Color(hex: "#F0616D")) { trashing = item }
+                .confirmDelete(Binding(get: { trashing?.id == item.id }, set: { if !$0 { trashing = nil } }),
+                               title: L("Pindahkan backup ini ke Trash?"),
+                               message: L("{} dipindahkan ke Trash. Masih bisa dikembalikan dari Trash selama belum dikosongkan.", item.name),
+                               confirm: L("Pindahkan ke Trash")) { model.backups.delete(item) }
         }
         .padding(10)
         .background(Theme.ink.opacity(0.04), in: RoundedRectangle(cornerRadius: 10))

@@ -3,6 +3,7 @@
 //!
 //! Semua nilai dikembalikan sebagai teks agar mudah ditampilkan di tabel hasil.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -12,6 +13,7 @@ use tokio::task::JoinHandle;
 use tokio_util::compat::{Compat, TokioAsyncWriteCompatExt};
 
 use crate::model::{DbConnection, DbEngine};
+use crate::sql_target::{self, CatalogHit, SqlTargetAdvice};
 use crate::ssh::{self, SshTarget};
 use crate::CoreError;
 
@@ -122,6 +124,8 @@ pub struct DbSession {
     engine: DbEngine,
     conn: Mutex<Conn>,
     _tunnel: Option<Tunnel>,
+    /// Daftar tabel per database (cache untuk deteksi target & autocomplete tab SQL).
+    catalog: std::sync::Mutex<HashMap<String, Vec<DbTable>>>,
 }
 
 #[uniffi::export(async_runtime = "tokio")]
@@ -147,27 +151,83 @@ impl DbSession {
         let inner = tokio::time::timeout(Duration::from_secs(25), fut)
             .await
             .map_err(|_| db_err("waktu koneksi habis (25 detik)"))??;
-        Ok(Arc::new(Self { engine: conn.engine, conn: Mutex::new(inner), _tunnel: tunnel }))
+        Ok(Arc::new(Self { engine: conn.engine, conn: Mutex::new(inner), _tunnel: tunnel, catalog: Default::default() }))
     }
 
     /// Jalankan SQL; mengembalikan hasil dari statement terakhir yang mengembalikan baris.
     pub async fn run(&self, sql: String) -> Result<QueryResult, CoreError> {
+        self.run_in(None, sql).await
+    }
+
+    /// Jalankan SQL di database tertentu (SQL Server / MySQL / MariaDB): `USE` lalu query dalam satu
+    /// kunci koneksi, sehingga tidak ada perintah lain yang bisa menyela dan memindah database di antaranya.
+    /// `database` kosong/None = database aktif sesi. Engine lain mengabaikan `database`.
+    pub async fn run_in(&self, database: Option<String>, sql: String) -> Result<QueryResult, CoreError> {
         let start = Instant::now();
         let mut conn = self.conn.lock().await;
-        let mut r = match &mut *conn {
-            Conn::Pg(c) => run_pg(c, &sql).await?,
-            Conn::My(c) => run_my(c, &sql).await?,
-            Conn::Ms(c) => run_ms(c, &sql).await?,
-            Conn::Lite(c) => {
-                let c = c.clone();
-                tokio::task::spawn_blocking(move || run_lite(&c.lock().unwrap(), &sql)).await.map_err(db_err)??
+        if let Some(db) = database.filter(|d| !d.is_empty()) {
+            if matches!(self.engine, DbEngine::Sqlserver | DbEngine::Mysql | DbEngine::Mariadb) {
+                exec(&mut conn, format!("USE {}", self.ident(&db))).await?;
             }
-            Conn::Redis(c) => run_redis(c, &sql).await?,
-            Conn::Mongo(_, db) => run_mongo(db, &sql).await?,
-            Conn::Ch(c) => run_ch(c, &sql).await?,
-        };
+        }
+        let mut r = exec(&mut conn, sql).await?;
         r.elapsed_ms = start.elapsed().as_millis() as u64;
         Ok(r)
+    }
+
+    /// Database yang online dan boleh diakses user ini (SQL Server); engine lain = `databases()`.
+    pub async fn accessible_databases(&self) -> Result<Vec<String>, CoreError> {
+        if self.engine != DbEngine::Sqlserver {
+            return self.databases().await;
+        }
+        let r = self
+            .run("SELECT name FROM sys.databases WHERE state_desc = 'ONLINE' AND HAS_DBACCESS(name) = 1 ORDER BY name".into())
+            .await?;
+        Ok(r.rows.into_iter().filter_map(|row| row.into_iter().next().flatten()).collect())
+    }
+
+    /// Muat daftar tabel semua database yang bisa diakses ke cache (satu per satu, koneksi tidak
+    /// dikunci lama). `force` = muat ulang yang sudah ada. Mengembalikan database yang termuat.
+    /// Hanya untuk engine yang bisa membaca tabel lintas database (bukan PostgreSQL/Redis/SQLite).
+    pub async fn load_catalog(&self, force: bool) -> Result<Vec<String>, CoreError> {
+        if !self.lists_across_databases() {
+            return Ok(vec![]);
+        }
+        let dbs = self.accessible_databases().await?;
+        if force {
+            self.catalog.lock().unwrap().retain(|k, _| dbs.contains(k));
+        }
+        let mut loaded = Vec::new();
+        for db in dbs {
+            if !force && self.catalog.lock().unwrap().contains_key(&db) {
+                loaded.push(db);
+                continue;
+            }
+            // Satu database gagal (mis. hak akses berubah) tidak menghentikan yang lain
+            if self.tables_in(db.clone()).await.is_ok() {
+                loaded.push(db);
+            }
+        }
+        Ok(loaded)
+    }
+
+    /// Tabel di cache untuk satu database (kosong jika belum dimuat).
+    pub fn catalog_tables(&self, database: String) -> Vec<DbTable> {
+        self.catalog.lock().unwrap().get(&database).cloned().unwrap_or_default()
+    }
+
+    /// Saran target database untuk query di tab SQL, memakai cache tabel (`load_catalog`/`tables_in`).
+    /// `current` = target sekarang; `manual` = target dipilih sendiri oleh user (tidak ditimpa).
+    pub fn sql_target(&self, sql: String, current: Option<String>, manual: bool) -> SqlTargetAdvice {
+        let catalog = self.catalog.lock().unwrap();
+        sql_target::advise(&sql, current.as_deref().filter(|c| !c.is_empty()), manual, &catalog)
+    }
+
+    /// Tabel yang namanya cocok dengan `word` di semua database yang sudah dimuat (`load_catalog`),
+    /// database `current` lebih dulu. Tabel bernama sama di beberapa database muncul per database.
+    pub fn catalog_search(&self, word: String, current: Option<String>, limit: u32) -> Vec<CatalogHit> {
+        let catalog = self.catalog.lock().unwrap();
+        sql_target::search(&catalog, &word, current.as_deref().filter(|c| !c.is_empty()), limit as usize)
     }
 
     /// Daftar database di server (SQLite: "main").
@@ -198,7 +258,11 @@ impl DbSession {
     /// Tabel & view di database tertentu (untuk pohon database ala phpMyAdmin).
     /// PostgreSQL tidak bisa lintas database: selalu database yang sedang tersambung.
     pub async fn tables_in(&self, database: String) -> Result<Vec<DbTable>, CoreError> {
-        self.list_tables(Some(database)).await
+        let t = self.list_tables(Some(database.clone())).await?;
+        if self.lists_across_databases() {
+            self.catalog.lock().unwrap().insert(database, t.clone());
+        }
+        Ok(t)
     }
 
     /// Pindah database aktif di sesi yang sama. `false` = engine butuh sambung ulang (PostgreSQL).
@@ -356,6 +420,11 @@ impl DbSession {
 impl DbSession {
     fn engine_is_sql(&self) -> bool {
         !matches!(self.engine, DbEngine::Redis | DbEngine::Mongodb)
+    }
+
+    /// `tables_in` benar-benar membaca database yang diminta (PostgreSQL selalu database tersambung).
+    fn lists_across_databases(&self) -> bool {
+        !matches!(self.engine, DbEngine::Postgres | DbEngine::Redis | DbEngine::Sqlite)
     }
 
     /// Kutip identifier sesuai engine.
@@ -871,6 +940,22 @@ fn my_value(v: mysql_async::Value) -> Option<String> {
         }),
         V::Time(neg, d, h, mi, s, _) => Some(format!("{}{:02}:{mi:02}:{s:02}", if neg { "-" } else { "" }, d * 24 + h as u32)),
     }
+}
+
+/// Jalankan satu teks perintah pada koneksi yang sudah dikunci.
+async fn exec(conn: &mut Conn, sql: String) -> Result<QueryResult, CoreError> {
+    Ok(match conn {
+        Conn::Pg(c) => run_pg(c, &sql).await?,
+        Conn::My(c) => run_my(c, &sql).await?,
+        Conn::Ms(c) => run_ms(c, &sql).await?,
+        Conn::Lite(c) => {
+            let c = c.clone();
+            tokio::task::spawn_blocking(move || run_lite(&c.lock().unwrap(), &sql)).await.map_err(db_err)??
+        }
+        Conn::Redis(c) => run_redis(c, &sql).await?,
+        Conn::Mongo(_, db) => run_mongo(db, &sql).await?,
+        Conn::Ch(c) => run_ch(c, &sql).await?,
+    })
 }
 
 async fn run_ms(c: &mut tiberius::Client<Compat<TcpStream>>, sql: &str) -> Result<QueryResult, CoreError> {

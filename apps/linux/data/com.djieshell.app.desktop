@@ -3,10 +3,12 @@ Type=Application
 Name=Djie Shell
 GenericName=SSH Client
 Comment=Semua servermu, satu terminal
-Exec=djie-shell
+Exec=djie-shell %u
 Icon=com.djieshell.app
 Terminal=false
 Categories=Network;System;TerminalEmulator;
 Keywords=ssh;terminal;server;sftp;
 StartupNotify=true
+# Redirect login Google (OAuth) kembali ke app
+MimeType=x-scheme-handler/com.googleusercontent.apps.311371837872-fj25ea2esclbv4kt79beo4edjsutaig2;
 StartupWMClass=com.djieshell.app

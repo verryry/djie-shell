@@ -39,3 +39,36 @@ pub fn clear(b: &gtk::Box) {
         b.remove(&c);
     }
 }
+
+/// Halaman "pilih server" (SFTP, Kelola Server): daftar host, klik untuk membuka.
+pub fn host_picker(ctx: &crate::ctx::Ctx, title: &str, subtitle: &str, icon: &'static str, open: fn(&crate::ctx::Ctx, &djie_core::Host)) -> gtk::Widget {
+    use adw::prelude::*;
+    let (root, body) = scaffold(title, subtitle, &[]);
+    let list = gtk::ListBox::new();
+    list.add_css_class("boxed-list");
+    list.set_selection_mode(gtk::SelectionMode::None);
+    body.append(&crate::widgets::hint(&tr!("Pilih server")));
+    body.append(&list);
+    let empty = adw::StatusPage::builder().icon_name(icon).title(tr!("Belum ada host")).vexpand(true).build();
+    body.append(&empty);
+    let c = ctx.clone();
+    ctx.on_change(move || {
+        list.remove_all();
+        let hosts = c.hosts();
+        empty.set_visible(hosts.is_empty());
+        list.set_visible(!hosts.is_empty());
+        for h in hosts {
+            let row = adw::ActionRow::builder()
+                .title(gtk::glib::markup_escape_text(&crate::ctx::host_title(&h)))
+                .subtitle(gtk::glib::markup_escape_text(&crate::ctx::host_address(&h, c.hide_addresses.get())))
+                .activatable(true)
+                .build();
+            row.add_prefix(&crate::theme::color_tile(&h.color, icon, 32));
+            row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
+            let c2 = c.clone();
+            row.connect_activated(move |_| open(&c2, &h));
+            list.append(&row);
+        }
+    });
+    root
+}

@@ -113,7 +113,7 @@ internal sealed class BackupDialog
                 Ui.Text(Ui.Bytes((ulong)item.Size), 11.5, fg: Theme.Text2).With(t => t.VerticalAlignment = VerticalAlignment.Center),
                 restore,
                 Ui.IconBtn(G.Folder, L.T("Tampilkan di Explorer"), () => System.Diagnostics.Process.Start("explorer.exe", $"/select,\"{item.Path}\""), size: 12),
-                Ui.IconBtn(G.Delete, L.T("Hapus"), () => B.Delete(item), Theme.Brush(Theme.Red), 12));
+                Ui.IconBtn(G.Delete, L.T("Hapus"), () => ConfirmDelete(item), Theme.Brush(Theme.Red), 12));
             _list.Children.Add(new Border { Child = row, Padding = new Thickness(10), CornerRadius = new CornerRadius(10), Background = Theme.Ink(0.04) });
         }
     }
@@ -130,5 +130,20 @@ internal sealed class BackupDialog
             Ui.Text(item.Name, 12, fg: Theme.Text2).With(t => t.FontFamily = Theme.MonoFont),
             Ui.Text(L.T("Tabel di database akan dihapus & dibuat ulang sesuai isi backup. Data yang belum ada di backup akan hilang. Sebaiknya buat backup baru dulu."), 13, wrap: true),
             Ui.Row(10, go, back)).With(c => c.Width = 560);
+    }
+
+    private void ConfirmDelete(BackupModel.Item item)
+    {
+        // Sama seperti restore: ContentDialog tidak bisa bertumpuk, jadi isi dialog ini diganti konfirmasi.
+        var old = _dialog.Content;
+        var back = Ui.Secondary(L.T("Batal"), null, () => _dialog.Content = old);
+        var go = Ui.Primary(L.T("Hapus backup"), null, () => { _dialog.Content = old; B.Delete(item); RenderList(); });
+        go.Style = Ui.DangerStyle();
+        _dialog.Content = Ui.Col(14,
+            Ui.Text(L.T("Hapus backup ini?"), 16, FontWeights.SemiBold),
+            Ui.Text(item.Name, 12, fg: Theme.Text2).With(t => t.FontFamily = Theme.MonoFont),
+            Ui.Text(L.T("File backup dihapus permanen dari PC ini dan tidak bisa dikembalikan."), 13, wrap: true),
+            Ui.Row(10, back, go)).With(c => c.Width = 560);
+        back.Focus(FocusState.Programmatic);
     }
 }

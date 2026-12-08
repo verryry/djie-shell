@@ -8,6 +8,31 @@ Versi bahasa Inggris: [CHANGELOG.en.md](CHANGELOG.en.md) · Download versi terba
 
 ## [Unreleased]
 
+## [0.5.6] — 2026-12-06
+
+### Diperbaiki
+- **Konfirmasi sebelum menghapus**: hapus host, snippet, port forwarding, koneksi database, dan file backup sekarang selalu bertanya dulu. Batal jadi pilihan bawaan, tombol hapus berwarna merah. Sebelumnya beberapa di antaranya langsung terhapus sekali klik (macOS, Windows & Linux)
+- **Linux tidak lagi berlabel beta** di README, website, dan info aplikasi, karena fiturnya sudah sama dengan Mac & Windows
+
+## [0.5.5] — 2026-12-06
+
+### Baru
+- **🎯 Target database di tab SQL** — dropdown "Database" yang bisa dicari selalu tampil di atas editor (SQL Server, MySQL, MariaDB). Target dipilih otomatis: database yang diklik di sidebar, lalu yang terakhir dipakai di koneksi itu, lalu database default koneksi. Isi query dibaca: kalau tabelnya hanya ada di satu database lain, target pindah sendiri (untuk query baca saja); kalau ada di beberapa database, kamu yang memilih; `USE db` dan `db.schema.tabel` diikuti. Query yang mengubah data (INSERT, UPDATE, DELETE, DROP, …) tidak pernah dipindah otomatis dan selalu minta konfirmasi dengan nama koneksi & database. Riwayat query ikut menyimpan database-nya. Ide & implementasi awal oleh [@dimasardnsyh](https://github.com/dimasardnsyh) ([#4](https://github.com/masadjie/djie-shell/issues/4), [#5](https://github.com/masadjie/djie-shell/pull/5)) (core, macOS, Windows & Linux)
+- **🔎 Saran tabel dari semua database** — saat mengetik nama tabel di tab SQL, daftar saran mencari di semua database yang bisa diakses, lengkap dengan jumlah baris. Tabel bernama sama di beberapa database (mis. `d_account` di NayagaOMS_BB dan NayagaOMS_Dev) muncul sekali per database dengan label nama database-nya; memilih tabel dari database lain langsung memindah target ke sana. Tab / ⏎ memilih, ↑↓ pindah, Esc menutup (macOS, Windows & Linux)
+- **✨ Halaman Tentang baru + Keluarga Djie** — kartu besar dengan logo bercahaya, versi, dan tombol pembaruan/GitHub/website, plus kartu semua aplikasi Djie: Djie Shell, Djie Clean, Djie Cast, dan Djie CMS Pro (macOS, Windows & Linux)
+- **🔑 Buat SSH key langsung dari New Host** — pilih **Buat / impor SSH key…** di editor host untuk generate key Ed25519 atau impor key yang sudah ada tanpa menutup editor; tombol **Kembali ke host** kembali ke form dan semua yang sudah diketik tetap ada. Key baru langsung terpilih dan public key-nya disalin ke clipboard (macOS, Windows & Linux)
+- **🐧 Linux setara macOS & Windows** — app Linux kini punya semua halaman yang sama: Dashboard semua server (notifikasi server mati/CPU-RAM-disk penuh), Info Server, Kelola Server (proses, service systemd, cron, log), SFTP dua panel + editor file remote, Database (23 jenis, lewat tunnel SSH, backup & restore), Docker (lokal atau lewat SSH, kolom rapi, Compose), split & broadcast, jalankan perintah di banyak server, Port Forwarding, Known Hosts, Logs, Tim, sync vault lewat Google Drive, autocomplete + isi password sudo, impor host dari PuTTY/WinSCP/MobaXterm/ssh config/CSV, menu berkategori, buka otomatis dengan kunci di keyring (Secret Service) + kunci otomatis, tema Tenang/Aurora, Donasi, dan riwayat versi (Linux)
+- **⚙️ Halaman Pengaturan di Linux** — tombol roda gigi di sidebar atau Ctrl+, menggantikan menu Tampilan: gaya tema dengan pratinjau, mode terang/gelap/sistem, bahasa, tema terminal bawaan (Otomatis + semua tema), ukuran font terminal (Ctrl+0 kembali ke ukuran ini, Ctrl+= / Ctrl+− untuk zoom), autocomplete & riwayat perintah, kunci otomatis, dan pembaruan. Perubahan langsung berlaku di tab terminal yang terbuka (Linux)
+- **✨ Tema Elegan di Linux** — arang hangat, aksen emas sampanye, judul serif; disimpan bersama pilihan Tenang/Aurora (Linux)
+- **🖥️ Server Lokal di Linux** — Nginx + PHP, MySQL, PostgreSQL, dan MongoDB diunduh sekali (binari portabel x86_64 & aarch64) lalu dinyalakan/dihentikan dari app; Apache memakai paket distro (`apache2` / `httpd`) bila terpasang; buka di browser, buka di Database, log, ganti port & folder proyek (core & Linux)
+- **👤 Halaman Akun di Linux** — akun Google, status sync Drive, isi vault, tautan ke Pengaturan, keluar, atau keluar & hapus data dari komputer ini (Linux)
+- **🔔 Pembaruan otomatis di Linux** — pemberitahuan saat versi baru ada di GitHub Releases; bila app berjalan sebagai AppImage, **Unduh & pasang** mengambil AppImage sesuai arsitektur (x86_64/aarch64), menggantikan file yang sedang berjalan, lalu menawarkan mulai ulang; selain itu membuka halaman unduhan (Linux)
+- **Ikon prompt Oh My Posh / Starship di Linux** — Symbols Nerd Font ikut dibawa sebagai cadangan di terminal, sama seperti Mac & Windows (Linux)
+
+### Diperbaiki
+- **Menu Docker tidak lagi blank saat Docker belum jalan** — sebelumnya seluruh jendela kosong kalau Docker Desktop/OrbStack belum dijalankan, dan baru normal setelah aplikasi di-restart. Sekarang halaman Docker menampilkan "Docker belum berjalan" dengan tombol Coba lagi, dan tersambung sendiri begitu Docker siap. Dilaporkan oleh [@PurwadiPw](https://github.com/PurwadiPw) ([#3](https://github.com/masadjie/djie-shell/issues/3)) (macOS)
+- **Server Lokal: PostgreSQL berhenti seketika** — Stop kini memakai "fast shutdown" sehingga tidak menunggu 30 detik saat tab Database masih tersambung (core: macOS & Linux)
+
 ## [0.5.4] — 2026-12-03
 
 ### Baru

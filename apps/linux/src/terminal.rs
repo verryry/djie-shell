@@ -30,6 +30,9 @@ pub struct Session {
     got_data: Cell<bool>,
     running: Cell<bool>,
     ctx: std::rc::Weak<crate::ctx::App>,
+    /// Bagian dari tab split (judul tab tidak ikut judul terminal).
+    split: Cell<bool>,
+    _autocomplete: Rc<crate::autocomplete::Autocomplete>,
 }
 
 impl Session {
@@ -104,7 +107,8 @@ impl Session {
         };
         self.banner.set_title(&title);
         self.banner.set_revealed(true);
-        if let Some(p) = self.page() {
+        // Di tab split, banner per panel sudah cukup; judul & ikon tab tetap
+        if let Some(p) = self.page().filter(|_| !self.split.get()) {
             p.set_title(&ctx::host_title(&self.host));
             p.set_loading(false);
             p.set_indicator_icon(Some(&gio::ThemedIcon::new("network-offline-symbolic")));
@@ -115,11 +119,10 @@ impl Session {
     }
 
     fn finish_log(&self, code: Option<i32>) {
-        if let Some(id) = self.log_id.borrow_mut().take() {
-            if let Some(v) = self.ctx.upgrade().and_then(|c| c.vault()) {
+        if let Some(id) = self.log_id.borrow_mut().take()
+            && let Some(v) = self.ctx.upgrade().and_then(|c| c.vault()) {
                 let _ = v.finish_log(id, code);
             }
-        }
     }
 
     /// Dipanggil saat tab ditutup.
@@ -177,9 +180,14 @@ pub fn local_host() -> Host {
 
 /// Buka tab SSH ke host (dengan perintah opsional setelah login).
 pub fn open_host(ctx: &Ctx, host: &Host, run: Option<String>) {
-    let key = host.key_id.as_ref().and_then(|id| ctx.keys().into_iter().find(|k| &k.id == id));
+    let key = host.key_id.as_ref().and_then(|id| ctx.key(id));
     let jump = host.jump_host_id.as_ref().and_then(|id| ctx.host(id));
     open(ctx, host.clone(), key, jump, run, false);
+}
+
+/// Terminal lokal yang langsung menjalankan perintah (mis. `docker exec -it …`).
+pub fn open_local_run(ctx: &Ctx, run: String) {
+    open(ctx, local_host(), None, None, Some(run), true);
 }
 
 pub fn open_local(ctx: &Ctx) {
@@ -187,11 +195,26 @@ pub fn open_local(ctx: &Ctx) {
 }
 
 fn open(ctx: &Ctx, host: Host, key: Option<SshKey>, jump: Option<Host>, run: Option<String>, local: bool) {
+    let (session, root) = build_session(ctx, host, key, jump, run, local);
+    let page = ctx.tabs.append(&root);
+    page.set_title(&ctx::host_title(&session.host));
+    page.set_tooltip(&if local { tr!("Terminal lokal") } else { ctx::host_address(&session.host, ctx.hide_addresses.get()) });
+    page.set_icon(Some(&gio::ThemedIcon::new(if local { "utilities-terminal-symbolic" } else { "network-server-symbolic" })));
+    *session.page.borrow_mut() = Some(page.clone());
+    ctx.sessions.borrow_mut().push(session.clone());
+    session.start();
+    ctx.tabs.set_selected_page(&page);
+    session.term.grab_focus();
+    ctx.changed();
+}
+
+/// Buat sesi + widget-nya tanpa tab (dipakai tab biasa dan split).
+fn build_session(ctx: &Ctx, host: Host, key: Option<SshKey>, jump: Option<Host>, run: Option<String>, local: bool) -> (Rc<Session>, gtk::Box) {
     let term = vte::Terminal::new();
     term.set_hexpand(true);
     term.set_vexpand(true);
     term.set_scrollback_lines(10_000);
-    term.set_font(Some(&gtk::pango::FontDescription::from_string("Monospace 11")));
+    theme::apply_term_font(&term);
     term.set_mouse_autohide(true);
     term.set_allow_hyperlink(true);
     theme::apply_term_theme(&term, host.terminal_theme.as_deref());
@@ -203,6 +226,19 @@ fn open(ctx: &Ctx, host: Host, key: Option<SshKey>, jump: Option<Host>, run: Opt
     root.append(&banner);
     root.append(&term);
 
+    let ac = crate::autocomplete::Autocomplete::attach(&term, &host.id);
+    {
+        // Password tersimpan host (untuk tawaran isi password sudo); terminal lokal tidak punya
+        let h = host.clone();
+        *ac.secret.borrow_mut() = Box::new(move || {
+            if local || h.auth != AuthMethod::Password {
+                return None;
+            }
+            h.password.clone().filter(|p| !p.is_empty()).map(|p| (h.username.clone(), p))
+        });
+        let w = Rc::downgrade(ctx);
+        *ac.snippets.borrow_mut() = Box::new(move || w.upgrade().map(|c| c.snippets()).unwrap_or_default());
+    }
     let session = Rc::new(Session {
         host,
         local,
@@ -217,13 +253,9 @@ fn open(ctx: &Ctx, host: Host, key: Option<SshKey>, jump: Option<Host>, run: Opt
         got_data: Cell::new(false),
         running: Cell::new(false),
         ctx: Rc::downgrade(ctx),
+        split: Cell::new(false),
+        _autocomplete: ac,
     });
-
-    let page = ctx.tabs.append(&root);
-    page.set_title(&ctx::host_title(&session.host));
-    page.set_tooltip(&if local { tr!("Terminal lokal") } else { ctx::host_address(&session.host, ctx.hide_addresses.get()) });
-    page.set_icon(Some(&gio::ThemedIcon::new(if local { "utilities-terminal-symbolic" } else { "network-server-symbolic" })));
-    *session.page.borrow_mut() = Some(page.clone());
 
     {
         let weak = Rc::downgrade(&session);
@@ -237,11 +269,10 @@ fn open(ctx: &Ctx, host: Host, key: Option<SshKey>, jump: Option<Host>, run: Opt
     {
         let weak = Rc::downgrade(&session);
         term.connect_contents_changed(move |_| {
-            if let Some(s) = weak.upgrade() {
-                if s.running.get() {
+            if let Some(s) = weak.upgrade()
+                && s.running.get() {
                     s.first_data();
                 }
-            }
         });
     }
     {
@@ -255,14 +286,17 @@ fn open(ctx: &Ctx, host: Host, key: Option<SshKey>, jump: Option<Host>, run: Opt
         });
     }
     {
-        let page = page.clone();
+        let weak = Rc::downgrade(&session);
         #[allow(deprecated)]
         term.connect_window_title_changed(move |t| {
-            if let Some(title) = t.window_title() {
-                if !title.is_empty() {
+            let Some(s) = weak.upgrade() else { return };
+            if s.split.get() {
+                return;
+            }
+            if let (Some(title), Some(page)) = (t.window_title(), s.page())
+                && !title.is_empty() {
                     page.set_title(&title);
                 }
-            }
         });
     }
     install_menu(&term);
@@ -276,17 +310,97 @@ fn open(ctx: &Ctx, host: Host, key: Option<SshKey>, jump: Option<Host>, run: Opt
         });
     }
 
-    ctx.sessions.borrow_mut().push(session.clone());
-    session.start();
-    ctx.tabs.set_selected_page(&page);
-    term.grab_focus();
-    ctx.changed();
+    (session, root)
 }
 
-/// Sesi milik tab yang sedang dipilih (bukan Beranda).
+/// Sesi milik tab yang sedang dipilih (bukan Beranda). Di tab split: panel yang sedang fokus.
 pub fn active_session(ctx: &Ctx) -> Option<Rc<Session>> {
     let page = ctx.tabs.selected_page()?;
-    ctx.sessions.borrow().iter().find(|s| s.page().as_ref() == Some(&page)).cloned()
+    let list: Vec<Rc<Session>> = ctx.sessions.borrow().iter().filter(|s| s.page().as_ref() == Some(&page)).cloned().collect();
+    list.iter().find(|s| s.term.has_focus()).cloned().or_else(|| list.first().cloned())
+}
+
+/// Buka 2–4 server berdampingan dalam satu tab; "Broadcast" mengirim ketikan ke semua panel.
+pub fn open_split(ctx: &Ctx, hosts: Vec<Host>) {
+    let hosts: Vec<Host> = hosts.into_iter().take(4).collect();
+    if hosts.len() < 2 {
+        return;
+    }
+    let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    let bar = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    bar.set_margin_top(6);
+    bar.set_margin_bottom(6);
+    bar.set_margin_start(10);
+    bar.set_margin_end(10);
+    let info = gtk::Label::builder().label(tr!("{} server", hosts.len())).xalign(0.0).hexpand(true).build();
+    info.add_css_class("djie-hint");
+    let broadcast = gtk::ToggleButton::builder().tooltip_text(tr!("Ketik sekali, kirim ke semua panel split")).build();
+    broadcast.set_child(Some(&adw::ButtonContent::builder().icon_name("network-transmit-symbolic").label(tr!("Broadcast")).build()));
+    bar.append(&info);
+    bar.append(&broadcast);
+    root.append(&bar);
+
+    let grid = gtk::Grid::builder().row_homogeneous(true).column_homogeneous(true).row_spacing(2).column_spacing(2).vexpand(true).build();
+    grid.add_css_class("djie-split");
+    root.append(&grid);
+
+    let mut sessions: Vec<Rc<Session>> = Vec::new();
+    for (i, h) in hosts.iter().enumerate() {
+        let key = h.key_id.as_ref().and_then(|id| ctx.key(id));
+        let jump = h.jump_host_id.as_ref().and_then(|id| ctx.host(id));
+        let (s, pane) = build_session(ctx, h.clone(), key, jump, None, false);
+        s.split.set(true);
+        let wrap = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        let head = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        head.add_css_class("djie-pane-head");
+        head.append(&theme::dot(&h.color, 8));
+        let l = gtk::Label::builder().label(ctx::host_title(h)).xalign(0.0).ellipsize(gtk::pango::EllipsizeMode::End).build();
+        head.append(&l);
+        wrap.append(&head);
+        wrap.append(&pane);
+        let (col, row) = if hosts.len() == 2 { (i as i32, 0) } else { ((i % 2) as i32, (i / 2) as i32) };
+        // 3 server: panel ketiga selebar dua kolom
+        let width = if hosts.len() == 3 && i == 2 { 2 } else { 1 };
+        grid.attach(&wrap, col, row, width, 1);
+        sessions.push(s);
+    }
+
+    // Broadcast: ketikan (sinyal commit VTE = input pengguna) diteruskan ke panel lain
+    // feed_child() ikut memancarkan commit di panel tujuan → penjaga agar tidak memantul tanpa henti
+    let all: Rc<Vec<Rc<Session>>> = Rc::new(sessions.clone());
+    let relaying = Rc::new(Cell::new(false));
+    for s in sessions.iter() {
+        let (all, me, b, relaying) = (all.clone(), Rc::downgrade(s), broadcast.clone(), relaying.clone());
+        s.term.connect_commit(move |_, text, _| {
+            if !b.is_active() || relaying.get() || crate::autocomplete::SENDING_SECRET.with(Cell::get) {
+                return;
+            }
+            let Some(me) = me.upgrade() else { return };
+            relaying.set(true);
+            for o in all.iter().filter(|o| !Rc::ptr_eq(o, &me) && o.running.get()) {
+                o.term.feed_child(text.as_bytes());
+            }
+            relaying.set(false);
+        });
+    }
+    {
+        let grid = grid.clone();
+        broadcast.connect_toggled(move |b| {
+            if b.is_active() { grid.add_css_class("broadcasting") } else { grid.remove_css_class("broadcasting") }
+        });
+    }
+
+    let page = ctx.tabs.append(&root);
+    page.set_title(&tr!("Split · {}", hosts.iter().map(ctx::host_title).collect::<Vec<_>>().join(", ")));
+    page.set_icon(Some(&gio::ThemedIcon::new("view-grid-symbolic")));
+    for s in &sessions {
+        *s.page.borrow_mut() = Some(page.clone());
+        ctx.sessions.borrow_mut().push(s.clone());
+        s.start();
+    }
+    ctx.tabs.set_selected_page(&page);
+    sessions[0].term.grab_focus();
+    ctx.changed();
 }
 
 /// Sesi terminal terakhir yang dipakai (untuk snippet dari halaman Snippets).
@@ -296,12 +410,16 @@ pub fn last_session(ctx: &Ctx) -> Option<Rc<Session>> {
 
 /// Dipanggil saat tab ditutup: hentikan proses & lepas sesi.
 pub fn close_page(ctx: &Ctx, page: &adw::TabPage) {
-    let mut list = ctx.sessions.borrow_mut();
-    if let Some(i) = list.iter().position(|s| s.page().as_ref() == Some(page)) {
-        let s = list.remove(i);
+    // Tab split berisi beberapa sesi
+    let closed: Vec<Rc<Session>> = {
+        let mut list = ctx.sessions.borrow_mut();
+        let (gone, keep): (Vec<_>, Vec<_>) = list.drain(..).partition(|s| s.page().as_ref() == Some(page));
+        *list = keep;
+        gone
+    };
+    for s in closed {
         s.terminate();
     }
-    drop(list);
     ctx.changed();
 }
 
@@ -383,7 +501,7 @@ fn local_command() -> (Vec<String>, Vec<String>) {
 }
 
 /// Di Flatpak, ssh & shell harus jalan di host (sandbox tidak punya ~/.ssh atau shell pengguna).
-fn wrap_for_sandbox(argv: Vec<String>, env: Vec<String>) -> (Vec<String>, Vec<String>) {
+pub fn wrap_for_sandbox(argv: Vec<String>, env: Vec<String>) -> (Vec<String>, Vec<String>) {
     if !config::in_flatpak() {
         return (argv, env);
     }
@@ -403,8 +521,14 @@ pub struct SshCommand {
 
 impl SshCommand {
     pub fn build(host: &Host, key: Option<&SshKey>, jump: Option<&Host>) -> Self {
-        let mut args: Vec<String> = vec![
-            "ssh".into(),
+        Self::build_with(host, key, jump, &[])
+    }
+
+    /// Seperti `build`, dengan argumen tambahan sebelum opsi lain (mis. `-N -L …` untuk tunnel).
+    pub fn build_with(host: &Host, key: Option<&SshKey>, jump: Option<&Host>, extra: &[String]) -> Self {
+        let mut args: Vec<String> = vec!["ssh".into()];
+        args.extend(extra.iter().cloned());
+        args.extend::<Vec<String>>(vec![
             "-p".into(),
             host.port.to_string(),
             "-o".into(),
@@ -412,7 +536,7 @@ impl SshCommand {
             // Terima host baru otomatis (TOFU), tolak jika fingerprint berubah.
             "-o".into(),
             "StrictHostKeyChecking=accept-new".into(),
-        ];
+        ]);
         if let Ok(kh) = std::env::var("DJIE_TEST_KNOWN_HOSTS") {
             args.push("-o".into());
             args.push(format!("UserKnownHostsFile={kh}"));
@@ -434,8 +558,8 @@ impl SshCommand {
         }
         // Proxy SOCKS5/HTTP: app ini sendiri jadi ProxyCommand (lihat main.rs).
         // Login proxy lewat environment, bukan argumen (tidak terlihat di `ps`).
-        if jump.is_none() {
-            if let Some(p) = host.proxy.as_ref().filter(|p| !p.host.is_empty()) {
+        if jump.is_none()
+            && let Some(p) = host.proxy.as_ref().filter(|p| !p.host.is_empty()) {
                 let kind = if p.kind == ProxyKind::Http { "http" } else { "socks5" };
                 args.push("-o".into());
                 args.push(format!("ProxyCommand={} --djie-proxy {kind} {} {} %h %p", self_command(), p.host, p.port));
@@ -446,7 +570,6 @@ impl SshCommand {
                     env.push(format!("DJIE_PROXY_PASS={pw}"));
                 }
             }
-        }
 
         let mut secret: Option<String> = None;
         match host.auth {
@@ -456,8 +579,8 @@ impl SshCommand {
                 args.push("PreferredAuthentications=password,keyboard-interactive,publickey".into());
             }
             AuthMethod::Key => {
-                if let Some(k) = key {
-                    if let Some(file) = write_key(k) {
+                if let Some(k) = key
+                    && let Some(file) = write_key(k) {
                         args.push("-i".into());
                         args.push(file.to_string_lossy().into_owned());
                         args.push("-o".into());
@@ -465,7 +588,6 @@ impl SshCommand {
                         temp_files.push(file);
                         secret = k.passphrase.clone();
                     }
-                }
             }
             AuthMethod::Agent => {}
         }
@@ -476,8 +598,8 @@ impl SshCommand {
         args.push(host.hostname.clone());
 
         // Password / passphrase dikirim lewat helper askpass, bukan argumen.
-        if let Some(s) = secret.filter(|s| !s.is_empty()) {
-            if let Some(askpass) = askpass_script() {
+        if let Some(s) = secret.filter(|s| !s.is_empty())
+            && let Some(askpass) = askpass_script() {
                 env.push(format!("SSH_ASKPASS={}", askpass.display()));
                 env.push("SSH_ASKPASS_REQUIRE=force".into());
                 if std::env::var("DISPLAY").is_err() {
@@ -485,7 +607,6 @@ impl SshCommand {
                 }
                 env.push(format!("DJIE_SECRET={s}"));
             }
-        }
         SshCommand { args, env, temp_files }
     }
 }

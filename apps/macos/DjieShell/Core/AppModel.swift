@@ -769,10 +769,12 @@ final class AppModel {
         return k
     }
 
-    func importKey(label: String, privateKey: String, passphrase: String?) throws {
-        guard let vault else { return }
-        _ = try vault.importKey(label: label, privateKey: privateKey, passphrase: passphrase)
+    @discardableResult
+    func importKey(label: String, privateKey: String, passphrase: String?) throws -> SshKey {
+        guard let vault else { throw CoreError.NotFound }
+        let k = try vault.importKey(label: label, privateKey: privateKey, passphrase: passphrase)
         changed()
+        return k
     }
 
     // MARK: Impor host

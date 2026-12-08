@@ -91,14 +91,22 @@ fn render(ctx: &Ctx, body: &gtk::Box, query: &str) {
 
         let del = gtk::Button::builder().icon_name("user-trash-symbolic").tooltip_text(tr!("Hapus")).valign(gtk::Align::Center).build();
         del.add_css_class("flat");
-        let (c, id) = (ctx.clone(), s.id.clone());
+        let (c, id, name) = (ctx.clone(), s.id.clone(), s.label.clone());
         del.connect_clicked(move |_| {
-            if let Some(v) = c.vault() {
-                match v.delete_snippet(id.clone()) {
-                    Ok(()) => c.changed(),
-                    Err(e) => c.error(e),
-                }
-            }
+            let (c2, id) = (c.clone(), id.clone());
+            c.confirm_delete(
+                &tr!("Hapus snippet “{}”?", name),
+                &tr!("Snippet ini dihapus dari vault dan dari perangkat lain yang tersinkron. Tidak bisa dibatalkan."),
+                &tr!("Hapus"),
+                move || {
+                    if let Some(v) = c2.vault() {
+                        match v.delete_snippet(id.clone()) {
+                            Ok(()) => c2.changed(),
+                            Err(e) => c2.error(e),
+                        }
+                    }
+                },
+            );
         });
         row.add_suffix(&del);
         list.append(&row);

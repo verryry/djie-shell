@@ -6,20 +6,21 @@
 
 **Semua servermu, satu terminal.**
 
-SSH client native untuk **macOS**, **Windows**, dan **Linux (beta)** — dashboard semua server, terminal, SFTP, Docker, database ala phpMyAdmin, server lokal, berbagi host ke tim, SSH key, port forwarding, dan proxy dalam satu app.<br />
+SSH client native untuk **macOS**, **Windows**, dan **Linux** — dashboard semua server, terminal, SFTP, Docker, database ala phpMyAdmin, server lokal, berbagi host ke tim, SSH key, port forwarding, dan proxy dalam satu app.<br />
 Data terenkripsi end-to-end dan tersinkron lewat Google Drive milikmu sendiri. Tersedia dalam **bahasa Indonesia & English**.<br />
-Versi **Linux** masih beta — lihat [Linux (beta)](#linux-beta).
+Fitur di Linux sama dengan di Mac & Windows, cara install ada di [Linux](#linux).
 
 [![Rilis](https://img.shields.io/github/v/release/masadjie/djie-shell?label=rilis&color=3FD0B4)](https://github.com/masadjie/djie-shell/releases/latest)
 [![Lisensi MIT](https://img.shields.io/badge/lisensi-MIT-5B9CF5)](LICENSE)
 ![macOS 15+](https://img.shields.io/badge/macOS-15%2B-111?logo=apple)
 ![Windows 10/11](https://img.shields.io/badge/Windows-10%20%2F%2011-0078D4?logo=windows)
+![Linux glibc 2.39+](https://img.shields.io/badge/Linux-glibc%202.39%2B-333?logo=linux)
 [![Unduhan](https://img.shields.io/github/downloads/masadjie/djie-shell/total?label=unduhan&color=9D7CF2)](https://github.com/masadjie/djie-shell/releases)
 
 [**⬇ Download untuk Mac**](https://github.com/masadjie/djie-shell/releases/latest/download/Djie-Shell-macOS.dmg) &nbsp;·&nbsp;
 [**⬇ Download untuk Windows**](https://github.com/masadjie/djie-shell/releases/latest/download/Djie-Shell-Windows-x64-Setup.exe) &nbsp;·&nbsp;
 [Windows ARM64](https://github.com/masadjie/djie-shell/releases/latest/download/Djie-Shell-Windows-arm64-Setup.exe) &nbsp;·&nbsp;
-[**⬇ Linux (AppImage, beta)**](https://github.com/masadjie/djie-shell/releases/latest/download/Djie-Shell-Linux-x86_64.AppImage) &nbsp;·&nbsp;
+[**⬇ Linux (AppImage)**](https://github.com/masadjie/djie-shell/releases/latest/download/Djie-Shell-Linux-x86_64.AppImage) &nbsp;·&nbsp;
 [Website](https://masadjie.github.io/djie-shell/)
 
 [Yang baru](#-yang-baru-di-v05) · [Fitur](#fitur) · [Install](#install) · [Changelog](#changelog) · [Development](#development)
@@ -41,7 +42,7 @@ Versi **Linux** masih beta — lihat [Linux (beta)](#linux-beta).
 - **🛠️ Kelola Server** — proses, service systemd, crontab, dan log tanpa hafal perintah
 - **💾 Backup database** — sekali klik atau terjadwal, opsional ke Google Drive
 - **🐳 Docker** gaya OrbStack — lokal atau di server lewat SSH
-- **🐧 Linux (beta)** — AppImage untuk x86_64 & ARM64
+- **🐧 Linux**: AppImage untuk x86_64 & ARM64, sejak v0.5.5 fiturnya sama dengan Mac & Windows
 - **🌐 Dwibahasa** — semua app tersedia dalam bahasa Indonesia & English
 
 ▶ [Tonton videonya](https://masadjie.github.io/djie-shell/#video) · [Catatan rilis lengkap](CHANGELOG.md)
@@ -53,27 +54,25 @@ Versi **Linux** masih beta — lihat [Linux (beta)](#linux-beta).
 | | |
 |---|---|
 | **Satu app untuk semua kerja server** | Terminal SSH, transfer file, database, server lokal, tunnel, dan snippet — tanpa pindah-pindah aplikasi |
-| **Native, bukan web yang dibungkus** | SwiftUI di Mac, WinUI 3 di Windows, inti bersama di Rust |
+| **Native, bukan web yang dibungkus** | SwiftUI di Mac, WinUI 3 di Windows, GTK4 di Linux, inti bersama di Rust |
 | **Kuncinya cuma kamu yang pegang** | Vault dienkripsi Argon2id + XChaCha20-Poly1305 — tanpa akun Djie Shell, tanpa server kami |
 | **Gratis & open source** | Lisensi MIT, tanpa iklan, tanpa langganan |
 
 ## Fitur
 
-| Fitur | Isi | macOS | Windows | Linux (beta) |
+| Fitur | Isi | macOS | Windows | Linux |
 |---|---|:-:|:-:|:-:|
 | 🖥️ [Hosts & terminal](#️-hosts--terminal) | SSH multi-tab, terminal lokal, autocomplete, info server, split & broadcast | ✅ | ✅ | ✅ |
-| 📊 [Dashboard](#️-hosts--terminal) | Semua server sekali lihat, notifikasi, jalankan perintah di banyak server | ✅ | ✅ | — |
-| 🛠️ [Kelola Server](#️-hosts--terminal) | Proses, service systemd, crontab, log | ✅ | ✅ | — |
-| 🧱 [Server Lokal](#-server-lokal) | Apache / Nginx + PHP, MySQL, PostgreSQL, MongoDB | ✅ | ✅ | — |
-| 👥 [Tim](#-tim) | Berbagi host terenkripsi ke rekan kerja | ✅ | ✅ | — |
-| 📁 [SFTP](#-sftp) | Dua panel, drag & drop, editor bawaan, buka dengan app lain | ✅ | ✅ | — |
-| 🐳 [Docker](#-docker) | Container, image & Compose — lokal atau di server lewat SSH | ✅ | ✅ | — |
-| 🗄️ [Database](#️-database-ala-phpmyadmin) | 8 engine + 15 layanan cloud, cari ala phpMyAdmin, backup & restore | ✅ | ✅ | — |
-| 🔑 [Keychain, tunnel & proxy](#-keychain-tunnel--proxy) | SSH key, port forwarding, SOCKS5/HTTP proxy, snippets | ✅ | ✅ | ◐ |
-| 🔒 [Keamanan & sync](#-keamanan--sync) | Vault terenkripsi, sync Google Drive, Touch ID / Windows Hello | ✅ | ✅ | ◐ |
+| 📊 [Dashboard](#️-hosts--terminal) | Semua server sekali lihat, notifikasi, jalankan perintah di banyak server | ✅ | ✅ | ✅ |
+| 🛠️ [Kelola Server](#️-hosts--terminal) | Proses, service systemd, crontab, log | ✅ | ✅ | ✅ |
+| 🧱 [Server Lokal](#-server-lokal) | Apache / Nginx + PHP, MySQL, PostgreSQL, MongoDB | ✅ | ✅ | ✅ |
+| 👥 [Tim](#-tim) | Berbagi host terenkripsi ke rekan kerja | ✅ | ✅ | ✅ |
+| 📁 [SFTP](#-sftp) | Dua panel, drag & drop, editor bawaan, buka dengan app lain | ✅ | ✅ | ✅ (tanpa drag & drop) |
+| 🐳 [Docker](#-docker) | Container, image & Compose — lokal atau di server lewat SSH | ✅ | ✅ | ✅ |
+| 🗄️ [Database](#️-database-ala-phpmyadmin) | 8 engine + 15 layanan cloud, cari ala phpMyAdmin, backup & restore | ✅ | ✅ | ✅ |
+| 🔑 [Keychain, tunnel & proxy](#-keychain-tunnel--proxy) | SSH key, port forwarding, SOCKS5/HTTP proxy, snippets | ✅ | ✅ | ✅ |
+| 🔒 [Keamanan & sync](#-keamanan--sync) | Vault terenkripsi, sync Google Drive, Touch ID / Windows Hello | ✅ | ✅ | ✅ (buka vault lewat keyring sistem) |
 | 🌐 Bahasa | Indonesia & English — ikut sistem atau pilih di "Bahasa / Language" | ✅ | ✅ | ✅ |
-
-◐ = sebagian (Linux: SSH key, proxy, snippets, vault terenkripsi; port forwarding & sync menyusul)
 
 ### 🖥️ Hosts & terminal
 
@@ -206,7 +205,7 @@ MySQL, MariaDB, PostgreSQL, SQL Server, SQLite, Redis, MongoDB, ClickHouse, plus
 2. Kalau muncul **Windows protected your PC**, klik **More info → Run anyway**.
 3. Ikuti installer (tanpa hak admin), lalu buka **Djie Shell** dari Start Menu.
 
-### Linux (beta)
+### Linux
 
 Versi Linux memakai **GTK4 + libadwaita** dan terminal **VTE**, langsung di atas `djie-core` (tanpa UniFFI).
 
@@ -219,8 +218,7 @@ Versi Linux memakai **GTK4 + libadwaita** dan terminal **VTE**, langsung di atas
 
 Butuh distro yang cukup baru (glibc 2.39+), mis. Ubuntu 24.04, Debian 13, Fedora 40. Bisa juga build sendiri (lihat [Build Linux](#development)).
 
-Yang sudah ada: vault terenkripsi (buat / buka dengan master password), daftar host (grup, cari, warna), editor host (password / SSH key / agent, jump host, proxy SOCKS5/HTTP), tab terminal SSH & terminal lokal, Keychain (generate / import key), dan Snippets.<br />
-Menyusul: SFTP, Database, Docker, Dashboard, Tim, dan sync Google Drive.
+Sejak v0.5.5 fitur Linux sama dengan Mac & Windows: Dashboard, SFTP, Docker, Database (termasuk target database di tab SQL), Server Lokal, Tim, Kelola Server, backup database, port forwarding, split & broadcast, Keychain (buat / import key), akun & sync Google Drive, tema (termasuk Elegant), dan halaman Tentang. AppImage memperbarui dirinya sendiri saat ada versi baru.
 
 > **Update dari versi lama?** Install saja di atasnya — data vault tetap aman. Djie Shell juga memberi tahu di app saat ada versi baru.
 
@@ -228,7 +226,9 @@ Menyusul: SFTP, Database, Docker, Dashboard, Tim, dan sync Google Drive.
 
 | Versi | Tanggal | Sorotan |
 |---|---|---|
-| [**0.5.4**](CHANGELOG.md#054--2026-12-03) | 3 Des 2026 | Halaman Pengaturan, tema Tenang & Elegan, buka otomatis tanpa master password, update otomatis Windows, Tailscale SSH, tombol Docker berfungsi lagi |
+| [**0.5.6**](CHANGELOG.md#056--2026-12-06) | 6 Des 2026 | Konfirmasi sebelum menghapus (host, snippet, port forwarding, koneksi database, backup), Linux tidak lagi beta |
+| [0.5.5](CHANGELOG.md#055--2026-12-06) | 6 Des 2026 | Target database di tab SQL & saran tabel dari semua database, Linux setara Mac & Windows, halaman Tentang + Keluarga Djie, buat SSH key dari New Host |
+| [0.5.4](CHANGELOG.md#054--2026-12-03) | 3 Des 2026 | Halaman Pengaturan, tema Tenang & Elegan, buka otomatis tanpa master password, update otomatis Windows, Tailscale SSH, tombol Docker berfungsi lagi |
 | [0.5.3](CHANGELOG.md#053--2026-12-01) | 1 Des 2026 | Impor host dari PuTTY, WinSCP, MobaXterm, ssh config & CSV |
 | [0.5.2](CHANGELOG.md#052--2026-11-26) | 26 Nov 2026 | Isi password sudo dari host tersimpan (Tab / klik) |
 | [0.5.1](CHANGELOG.md#051--2026-11-23) | 23 Nov 2026 | Ikon prompt Oh My Posh / Starship tampil di terminal, admin Tim tidak lagi turun jadi anggota, perbaikan broadcast |
@@ -246,7 +246,7 @@ Detail lengkap tiap versi: **[CHANGELOG.md](CHANGELOG.md)** · Semua file instal
 core/              djie-core (Rust): vault, SSH/SFTP, proxy, database, Docker, Tim, Server Lokal — diekspor via UniFFI
 apps/macos/        App macOS (SwiftUI + SwiftTerm), project dibuat dengan XcodeGen
 apps/windows/      App Windows (WinUI 3 + WebView2/xterm.js + ConPTY), installer Inno Setup
-apps/linux/        App Linux beta (Rust + GTK4/libadwaita + VTE), memakai djie-core langsung
+apps/linux/        App Linux (Rust + GTK4/libadwaita + VTE), memakai djie-core langsung
 scripts/           Build core, installer Windows, tes integrasi, Google Drive tiruan
 site/              Website (GitHub Pages), halaman Gabung tim
 promo/             Video promo & video update (Remotion)
@@ -279,7 +279,7 @@ powershell -ExecutionPolicy Bypass -File scripts\build-windows-installer.ps1
 </details>
 
 <details>
-<summary><b>Build Linux (beta)</b> — Rust, GTK 4.14+, libadwaita 1.5+, VTE (gtk4)</summary>
+<summary><b>Build Linux</b> — Rust, GTK 4.14+, libadwaita 1.5+, VTE (gtk4)</summary>
 
 Ubuntu 24.04 / Debian:
 
@@ -341,7 +341,7 @@ cd core && DJIE_STACK_ROOT=/tmp/djie-stack cargo test --test stack_live -- --ign
 Naikkan versi (`core/Cargo.toml`, `apps/macos/project.yml`, `DjieShell.csproj`, `DjieShell.iss`), tambahkan catatan di `CHANGELOG.md`, lalu push tag — GitHub Actions membuat draft release berisi DMG macOS dan `Setup.exe` Windows.
 
 ```bash
-git tag v0.5.4 && git push origin v0.5.4
+git tag v0.5.6 && git push origin v0.5.6
 ```
 
 </details>

@@ -10,6 +10,9 @@ struct HostEditor: View {
     @State private var showPassword = false
     @State private var showAdvanced = false
     @State private var newKeyLabel = ""
+    /// Layar buat/impor SSH key di dalam editor; isi form host tetap tersimpan di `h`.
+    @State private var creatingKey = false
+    @State private var confirmingDelete = false
     @FocusState private var addressFocused: Bool
 
     init(original: Host) {
@@ -27,6 +30,27 @@ struct HostEditor: View {
     }
 
     var body: some View {
+        ZStack {
+            if creatingKey {
+                NewKeyPane(suggestedLabel: h.title.isEmpty ? "host-key" : h.title) { key in
+                    withAnimation(.djie) {
+                        if let key {
+                            h.keyId = key.id
+                            h.auth = .key
+                        }
+                        creatingKey = false
+                    }
+                }
+                .transition(.move(edge: .trailing).combined(with: .opacity))
+            } else {
+                form.transition(.move(edge: .leading).combined(with: .opacity))
+            }
+        }
+        .background(Theme.panel)
+        .clipped()
+    }
+
+    private var form: some View {
         VStack(spacing: 0) {
             header
             ScrollView {
@@ -39,14 +63,18 @@ struct HostEditor: View {
                     themeCard
                     if !isNew {
                         Button(role: .destructive) {
-                            model.delete(original)
-                            model.editingHost = nil
+                            confirmingDelete = true
                         } label: {
-                            Label(L("Hapus host"), systemImage: "trash").frame(maxWidth: .infinity)
+                            Label(L("Hapus host…"), systemImage: "trash").frame(maxWidth: .infinity)
                         }
                         .buttonStyle(SecondaryButtonStyle(wide: true))
                         .foregroundStyle(.red)
                         .padding(.top, 4)
+                        .confirmDelete($confirmingDelete, title: L("Hapus host “{}”?", original.title),
+                                       message: L("Host ini dihapus dari vault beserta pengaturannya, juga di perangkat lain yang tersinkron. Tidak bisa dibatalkan.")) {
+                            model.delete(original)
+                            model.editingHost = nil
+                        }
                     }
                 }
                 .padding(16)
@@ -213,6 +241,31 @@ struct HostEditor: View {
 
     @ViewBuilder
     private var keyPicker: some View {
+        if model.keys.isEmpty {
+            Button { withAnimation(.djie) { creatingKey = true } } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: "key.fill").foregroundStyle(Theme.accent)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(L("Buat / impor SSH key…")).font(.system(size: 13, weight: .medium))
+                        Text(L("Belum ada SSH key di vault. Isi host ini tetap tersimpan selama membuat key."))
+                            .font(.system(size: 10.5)).foregroundStyle(.secondary).lineLimit(2)
+                    }
+                    Spacer()
+                    Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 12).padding(.vertical, 10)
+                .background(Theme.field, in: RoundedRectangle(cornerRadius: 10))
+                .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Theme.accent.opacity(0.35)))
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        } else {
+            keyMenu
+        }
+    }
+
+    @ViewBuilder
+    private var keyMenu: some View {
         let selected = model.key(id: h.keyId)
         Menu {
             ForEach(model.keys) { k in
@@ -223,18 +276,7 @@ struct HostEditor: View {
                 }
             }
             if !model.keys.isEmpty { Divider() }
-            Button(L("Generate key Ed25519 baru")) {
-                if let k = try? model.generateKey(label: h.title.isEmpty ? "host-key" : h.title) {
-                    h.keyId = k.id
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(k.publicKey, forType: .string)
-                    model.flash(L("Key dibuat · public key disalin ke clipboard"))
-                }
-            }
-            Button(L("Buka Keychain…")) {
-                model.editingHost = nil
-                model.section = .keychain
-            }
+            Button(L("Buat / impor SSH key…")) { withAnimation(.djie) { creatingKey = true } }
         } label: {
             HStack(spacing: 10) {
                 Image(systemName: "key.fill").foregroundStyle(Theme.accent)
@@ -544,5 +586,136 @@ struct CardPreview: View {
                     in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(c.opacity(0.45)))
         .animation(.djieSnappy, value: host.color)
+    }
+}
+
+// MARK: - Buat / impor SSH key dari editor host
+
+/// Layar di dalam editor host: generate key Ed25519 atau impor key yang sudah ada.
+/// `done(nil)` = kembali tanpa perubahan; `done(key)` = pakai key baru untuk host ini.
+private struct NewKeyPane: View {
+    @Environment(AppModel.self) private var model
+    let suggestedLabel: String
+    let done: (SshKey?) -> Void
+
+    enum Mode: Hashable { case generate, importKey }
+    @State private var mode: Mode = .generate
+    @State private var label = ""
+    @State private var pem = ""
+    @State private var passphrase = ""
+    @State private var error: String?
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                Button { done(nil) } label: {
+                    Label(L("Kembali ke host"), systemImage: "chevron.left").font(.system(size: 13, weight: .medium))
+                }
+                .buttonStyle(.plain).foregroundStyle(Theme.accent)
+                .keyboardShortcut(.cancelAction)
+                .help(L("Kembali tanpa membuat key (Esc)"))
+                Spacer()
+            }
+            .padding(.horizontal, 16).padding(.vertical, 12)
+            .overlay(alignment: .bottom) { Divider() }
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(L("SSH key baru")).font(.system(size: 17, weight: .bold))
+                        Text(L("Key disimpan terenkripsi di vault lalu langsung dipakai host ini."))
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    Picker("", selection: $mode.animation(.djie)) {
+                        Text(L("Generate baru")).tag(Mode.generate)
+                        Text(L("Impor key")).tag(Mode.importKey)
+                    }
+                    .pickerStyle(.segmented).labelsHidden()
+
+                    EditorCard(nil) {
+                        FieldRow(icon: "tag") {
+                            TextField(L("Label"), text: $label).textFieldStyle(.plain)
+                        }
+                        if mode == .generate {
+                            Label(L("Ed25519 — aman, singkat, dan didukung semua server OpenSSH modern. Public key disalin ke clipboard supaya bisa ditempel ke ~/.ssh/authorized_keys di server."),
+                                  systemImage: "sparkles")
+                                .font(.callout).foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        } else {
+                            ZStack(alignment: .topLeading) {
+                                TextEditor(text: $pem)
+                                    .font(.system(size: 11, design: .monospaced))
+                                    .scrollContentBackground(.hidden)
+                                    .padding(6)
+                                if pem.isEmpty {
+                                    Text("-----BEGIN OPENSSH PRIVATE KEY-----").font(.system(size: 11, design: .monospaced))
+                                        .foregroundStyle(.tertiary).padding(11).allowsHitTesting(false)
+                                }
+                            }
+                            .frame(height: 150)
+                            .background(Theme.field, in: RoundedRectangle(cornerRadius: 10))
+                            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Theme.ink.opacity(0.1)))
+                            FieldRow(icon: "lock") {
+                                SecureField(L("Passphrase (jika ada)"), text: $passphrase).textFieldStyle(.plain)
+                            }
+                            Button { pickFile() } label: { Label(L("Pilih file…"), systemImage: "folder") }
+                                .buttonStyle(SecondaryButtonStyle())
+                        }
+                    }
+                    if let error {
+                        Text(error).font(.caption).foregroundStyle(.red).transition(.opacity)
+                    }
+                }
+                .padding(16)
+            }
+
+            HStack(spacing: 8) {
+                Spacer()
+                Button(L("Batal")) { done(nil) }.buttonStyle(SecondaryButtonStyle())
+                Button {
+                    create()
+                } label: {
+                    Label(mode == .generate ? L("Generate & pakai") : L("Impor & pakai"), systemImage: "key.fill")
+                }
+                .buttonStyle(PrimaryButtonStyle())
+                .keyboardShortcut(.return, modifiers: .command)
+                .disabled(mode == .importKey && pem.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+            .padding(14)
+            .overlay(alignment: .top) { Divider() }
+        }
+        .background(Theme.panel)
+        .onAppear { if label.isEmpty { label = suggestedLabel } }
+    }
+
+    private func create() {
+        let name = label.trimmingCharacters(in: .whitespaces).isEmpty ? suggestedLabel : label
+        do {
+            if mode == .generate {
+                let k = try model.generateKey(label: name)
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(k.publicKey, forType: .string)
+                model.flash(L("Key dibuat · public key disalin ke clipboard"))
+                done(k)
+            } else {
+                let k = try model.importKey(label: name, privateKey: pem, passphrase: passphrase.isEmpty ? nil : passphrase)
+                model.flash(L("Key “{}” diimport", name))
+                done(k)
+            }
+        } catch {
+            withAnimation(.djie) { self.error = Lmsg(error.localizedDescription) }
+        }
+    }
+
+    private func pickFile() {
+        let panel = NSOpenPanel()
+        panel.showsHiddenFiles = true
+        panel.directoryURL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".ssh")
+        panel.allowsMultipleSelection = false
+        panel.message = L("Pilih private key (bukan file .pub)")
+        if panel.runModal() == .OK, let url = panel.url, let text = try? String(contentsOf: url, encoding: .utf8) {
+            pem = text
+            if label.isEmpty || label == suggestedLabel { label = url.lastPathComponent }
+        }
     }
 }

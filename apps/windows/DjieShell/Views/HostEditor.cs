@@ -23,6 +23,10 @@ internal sealed class HostEditor : Grid
     private readonly Border _themeCard = new();
     private readonly Border _advancedCard = new();
     private readonly List<Button> _saveButtons = [];
+    // Form host dan sub-tampilan "buat / impor SSH key": form hanya disembunyikan, isinya tetap utuh
+    private Grid _form = null!;
+    private FrameworkElement? _keyView;
+    private bool InKeyView => _keyView is { Visibility: Visibility.Visible };
 
     private bool IsNew => string.IsNullOrEmpty(_original.Id);
 
@@ -66,15 +70,16 @@ internal sealed class HostEditor : Grid
         var footerBox = new Border { Child = footer, Padding = new Thickness(14), BorderBrush = Theme.Ink(0.07), BorderThickness = new Thickness(0, 1, 0, 0) };
         var headerBox = new Border { Child = header, BorderBrush = Theme.Ink(0.07), BorderThickness = new Thickness(0, 0, 0, 1) };
 
-        var root = Ui.Rows("Auto,*,Auto", 0, headerBox, scroll, footerBox);
-        Children.Add(root);
+        _form = Ui.Rows("Auto,*,Auto", 0, headerBox, scroll, footerBox);
+        Children.Add(_form);
 
+        // Di sub-tampilan SSH key: Esc kembali ke form host, Ctrl+Enter / Ctrl+S membuat key
         var esc = new Microsoft.UI.Xaml.Input.KeyboardAccelerator { Key = Windows.System.VirtualKey.Escape };
-        esc.Invoked += (_, e) => { M.Edit(null); e.Handled = true; };
+        esc.Invoked += (_, e) => { if (InKeyView) CloseKeyView(); else M.Edit(null); e.Handled = true; };
         var enter = new Microsoft.UI.Xaml.Input.KeyboardAccelerator { Key = Windows.System.VirtualKey.Enter, Modifiers = Windows.System.VirtualKeyModifiers.Control };
-        enter.Invoked += (_, e) => { Save(true); e.Handled = true; };
+        enter.Invoked += (_, e) => { if (InKeyView) _createKey?.Invoke(); else Save(true); e.Handled = true; };
         var ctrlS = new Microsoft.UI.Xaml.Input.KeyboardAccelerator { Key = Windows.System.VirtualKey.S, Modifiers = Windows.System.VirtualKeyModifiers.Control };
-        ctrlS.Invoked += (_, e) => { Save(false); e.Handled = true; };
+        ctrlS.Invoked += (_, e) => { if (InKeyView) _createKey?.Invoke(); else Save(false); e.Handled = true; };
         KeyboardAccelerators.Add(esc); KeyboardAccelerators.Add(enter); KeyboardAccelerators.Add(ctrlS);
         KeyboardAcceleratorPlacementMode = Microsoft.UI.Xaml.Input.KeyboardAcceleratorPlacementMode.Hidden;
 
@@ -243,24 +248,141 @@ internal sealed class HostEditor : Grid
             f.Items.Add(item);
         }
         if (M.Keys.Length > 0) f.Items.Add(new MenuFlyoutSeparator());
-        var gen = new MenuFlyoutItem { Text = L.T("Generate key Ed25519 baru"), Icon = new FontIcon { Glyph = G.Sparkle } };
-        gen.Click += (_, _) =>
+        // Buat / impor di dalam editor (tidak pindah ke Keychain), supaya isian host tidak hilang
+        var create = new MenuFlyoutItem { Text = L.T("Buat / impor SSH key…"), Icon = new FontIcon { Glyph = G.Add } };
+        create.Click += (_, _) => ShowKeyView();
+        f.Items.Add(create);
+        b.Flyout = f;
+        if (M.Keys.Length > 0) return b;
+
+        // Belum ada key sama sekali: tawarkan langsung
+        var hint = Ui.Secondary(L.T("Belum ada SSH key di vault. Buat atau impor dulu — isian host ini tidak hilang."), 11.5, true);
+        var add = Ui.Secondary(L.T("Buat / impor SSH key…"), G.Add, ShowKeyView, Theme.AccentBrush);
+        add.HorizontalAlignment = HorizontalAlignment.Left;
+        return Ui.Col(8, b, hint, add);
+    }
+
+    // MARK: Buat / impor SSH key (sub-tampilan editor)
+
+    private Action? _createKey;
+
+    /// <summary>Ganti isi editor dengan form SSH key. Form host hanya disembunyikan (nilai isian tetap).</summary>
+    private void ShowKeyView()
+    {
+        if (_keyView != null) Children.Remove(_keyView);
+        _keyView = KeyView();
+        Children.Add(_keyView);
+        _form.Visibility = Visibility.Collapsed;
+    }
+
+    /// <summary>Kembali ke form host tanpa perubahan.</summary>
+    private void CloseKeyView()
+    {
+        if (_keyView != null) Children.Remove(_keyView);
+        _keyView = null;
+        _createKey = null;
+        _form.Visibility = Visibility.Visible;
+    }
+
+    private FrameworkElement KeyView()
+    {
+        var back = Ui.Plain(Ui.Row(8, Ui.Icon(G.Back, 13, Theme.AccentBrush), Ui.Text(L.T("Kembali ke host"), 13, FontWeights.SemiBold, Theme.AccentBrush)),
+            CloseKeyView, new Thickness(6, 4, 8, 4));
+        ToolTipService.SetToolTip(back, L.T("Kembali ke host (Esc)"));
+        var header = Ui.Col(6, back.With(x => x.HorizontalAlignment = HorizontalAlignment.Left),
+            Ui.Col(2, Ui.Text(L.T("SSH key baru"), 17, FontWeights.Bold),
+                Ui.Secondary(L.T("Key disimpan terenkripsi di vault lalu langsung dipakai host ini."), 11.5, true)));
+        header.Padding = new Thickness(12, 10, 16, 12);
+        var headerBox = new Border { Child = header, BorderBrush = Theme.Ink(0.07), BorderThickness = new Thickness(0, 0, 0, 1) };
+
+        var title = _h.Title();
+        var label = Ui.Field(L.T("Label (mis. Laptop kantor)"), string.IsNullOrWhiteSpace(title) ? Environment.MachineName : title);
+        var error = new InfoBar { Severity = InfoBarSeverity.Error, IsClosable = true, IsOpen = false };
+
+        // Generate
+        var genInfo = Ui.Col(8,
+            Ui.Row(8, Ui.TintIcon(G.Sparkle, "#F59E0B", 28, 12, 8), Ui.Text("Ed25519", 13, FontWeights.SemiBold)),
+            Ui.Secondary(L.T("Membuat pasangan key Ed25519 baru — cepat, aman, dan didukung semua server modern."), 12, true),
+            Ui.Secondary(L.T("Public key disalin ke clipboard; tambahkan ke ~/.ssh/authorized_keys di server."), 11.5, true));
+
+        // Import
+        var key = new TextBox
         {
+            PlaceholderText = "-----BEGIN OPENSSH PRIVATE KEY-----", AcceptsReturn = true, TextWrapping = TextWrapping.NoWrap,
+            FontFamily = Theme.MonoFont, FontSize = 11, Height = 150, IsSpellCheckEnabled = false
+        };
+        ScrollViewer.SetHorizontalScrollBarVisibility(key, ScrollBarVisibility.Auto);
+        var pass = new PasswordBox { PlaceholderText = L.T("Passphrase (jika ada)"), PasswordRevealMode = PasswordRevealMode.Peek };
+        var pick = Ui.Secondary(L.T("Pilih file…"), G.Folder, async () =>
+        {
+            var p = new Windows.Storage.Pickers.FileOpenPicker();
+            WinRT.Interop.InitializeWithWindow.Initialize(p, App.Window!.Hwnd);
+            p.FileTypeFilter.Add("*");
+            var f = await p.PickSingleFileAsync();
+            if (f == null) return;
             try
             {
-                var k = M.GenerateKey(string.IsNullOrEmpty(_h.Title()) ? "host-key" : _h.Title());
-                _h = _h with { KeyId = k.Id };
-                Ui.CopyText(k.PublicKey);
-                M.Flash(L.T("Key dibuat · public key disalin ke clipboard"));
-                RenderSsh();
+                key.Text = await System.IO.File.ReadAllTextAsync(f.Path);
+                if (label.Text.Trim().Length == 0 || label.Text == title || label.Text == Environment.MachineName)
+                    label.Text = System.IO.Path.GetFileNameWithoutExtension(f.Name);
             }
-            catch (Exception e) { M.Flash(Errors.Text(e)); }
+            catch (Exception e) { error.Message = e.Message; error.IsOpen = true; }
+        });
+        pick.HorizontalAlignment = HorizontalAlignment.Left;
+        var importInfo = Ui.Col(8,
+            Ui.Secondary(L.T("Pilih file private key (mis. %USERPROFILE%\\.ssh\\id_ed25519) atau tempel isinya. Format OpenSSH."), 12, true),
+            key, pick, pass);
+
+        var importMode = false;
+        var mode = new Border();
+        var choice = new Border();
+        var primary = Ui.Primary(L.T("Buat key"), G.Sparkle, () => _createKey?.Invoke());
+        void SetMode(bool import)
+        {
+            importMode = import;
+            mode.Child = import ? importInfo : genInfo;
+            primary.Content = Ui.Row(7, Ui.Icon(import ? G.Download : G.Sparkle, 13, primary.Foreground),
+                new TextBlock { Text = import ? L.T("Import key") : L.T("Buat key"), FontWeight = FontWeights.SemiBold, Foreground = primary.Foreground });
+            error.IsOpen = false;
+            // Segmented hanya menggambar pilihan saat dibuat: buat ulang supaya pilihan aktif ikut berubah
+            choice.Child = Ui.Segmented([L.T("Generate Ed25519"), L.T("Import")], import ? 1 : 0, i => SetMode(i == 1));
+        }
+        SetMode(false);
+
+        _createKey = () =>
+        {
+            var name = label.Text.Trim().Length == 0 ? "key" : label.Text.Trim();
+            SshKey k;
+            try
+            {
+                if (importMode)
+                {
+                    if (key.Text.Trim().Length == 0) { error.Message = L.T("Tempel private key atau pilih file dulu."); error.IsOpen = true; return; }
+                    k = M.ImportKey(name, key.Text, pass.Password.Length == 0 ? null : pass.Password);
+                }
+                else k = M.GenerateKey(name);
+            }
+            catch (Exception e) { error.Message = Errors.Text(e); error.IsOpen = true; return; }
+            _h = _h with { KeyId = k.Id, Auth = AuthMethod.Key };
+            Ui.CopyText(k.PublicKey);
+            M.Flash(importMode ? L.T("Key diimport · public key disalin ke clipboard") : L.T("Key dibuat · public key disalin ke clipboard"));
+            RenderSsh();
+            CloseKeyView();
         };
-        var open = new MenuFlyoutItem { Text = L.T("Buka Keychain…") };
-        open.Click += (_, _) => { M.Edit(null); M.Navigate(Section.Keychain); };
-        f.Items.Add(gen); f.Items.Add(open);
-        b.Flyout = f;
-        return b;
+
+        var body = Ui.Col(14,
+            EditorCard(null, FieldRow(G.Tag, label)),
+            EditorCard(null, choice, mode),
+            error);
+        body.Padding = new Thickness(16);
+        var scroll = new ScrollViewer { Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+
+        var footer = Ui.Row(8, Ui.Secondary(L.T("Batal"), null, CloseKeyView), primary);
+        footer.HorizontalAlignment = HorizontalAlignment.Right;
+        var footerBox = new Border { Child = footer, Padding = new Thickness(14), BorderBrush = Theme.Ink(0.07), BorderThickness = new Thickness(0, 1, 0, 0) };
+        var root = Ui.Rows("Auto,*,Auto", 0, headerBox, scroll, footerBox);
+        label.Loaded += (_, _) => { label.Focus(FocusState.Programmatic); label.SelectAll(); };
+        return root;
     }
 
     private void RenderAdvanced()

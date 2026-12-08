@@ -194,7 +194,28 @@ final class DbWorkspace: Identifiable {
     // SQL
     var query = ""
     var result: QueryResult?
-    var history: [String] = []
+    /// Riwayat query beserta database tempat dijalankan (nil = database aktif sesi).
+    var history: [SqlHistoryItem] = []
+    struct SqlHistoryItem: Hashable {
+        let sql: String
+        let db: String?
+    }
+
+    // Target database tab SQL (SQL Server): ke mana query dijalankan
+    var usesSqlTarget: Bool { [.sqlserver, .mysql, .mariadb].contains(conn.engine) }
+    var sqlTarget: String?
+    /// Target dipilih sendiri lewat dropdown: deteksi otomatis hanya memberi saran.
+    var sqlTargetManual = false
+    /// Database online yang bisa diakses (isi dropdown).
+    var targetDatabases: [String] = []
+    var catalogLoading = false
+    var advice: SqlTargetAdvice?
+    /// Info setelah target dipindah otomatis.
+    var targetNotice: String?
+    /// Naik setiap daftar tabel target berubah (memicu autocomplete dihitung ulang).
+    var targetTablesVersion = 0
+    @ObservationIgnored private var targetTablesCache: (db: String, tables: [DbTable])?
+    private var lastDbKey: String { "db.lastDb." + conn.id }
 
     var running = false
     var error: String?
@@ -242,6 +263,10 @@ final class DbWorkspace: Identifiable {
                 await toggle(a, forceOpen: true)
                 selectedDb = a
             }
+            if usesSqlTarget {
+                sqlTarget = defaultSqlTarget()
+                Task { await loadCatalog(force: false) }
+            }
         } catch {
             withAnimation(.djie) { status = .failed(error.djieMessage) }
         }
@@ -277,6 +302,7 @@ final class DbWorkspace: Identifiable {
 
     func refresh() async {
         guard let session else { return }
+        if usesSqlTarget { Task { await loadCatalog(force: true) } }
         let dbs = (try? await session.databases()) ?? databases
         withAnimation(.djieSnappy) { databases = conn.engine == .sqlite ? ["main"] : dbs }
         for db in expanded { await loadTables(db) }
@@ -301,6 +327,7 @@ final class DbWorkspace: Identifiable {
 
     /// Klik nama database: tampilkan ringkasan tabelnya.
     func selectDatabase(_ db: String) async {
+        followSidebar(db)
         withAnimation(.djie) {
             selectedDb = db
             selectedTable = nil
@@ -317,6 +344,7 @@ final class DbWorkspace: Identifiable {
         if activeDatabase != db, conn.engine != .sqlite {
             do { try await useDatabase(db) } catch { withAnimation(.djie) { self.error = error.djieMessage }; return }
         }
+        followSidebar(db)
         withAnimation(.djie) {
             selectedDb = db
             selectedTable = t
@@ -460,16 +488,35 @@ final class DbWorkspace: Identifiable {
     func run(_ sql: String? = nil) async {
         let text = (sql ?? query).trimmingCharacters(in: .whitespacesAndNewlines)
         guard let session, !text.isEmpty, !running else { return }
+        // SQL Server: selalu di database target, jangan diam-diam jalan di master
+        let target = usesSqlTarget ? sqlTarget : nil
+        if usesSqlTarget && target == nil {
+            withAnimation(.djie) { error = L("Pilih database target dulu") }
+            return
+        }
         withAnimation(.djieSnappy) { running = true; error = nil }
         defer { withAnimation(.djieSnappy) { running = false } }
         do {
-            let r = try await session.run(sql: text)
+            let r: QueryResult
+            if let target {
+                r = try await session.runIn(database: target, sql: text)
+                activeDatabase = target
+                UserDefaults.standard.set(target, forKey: lastDbKey)
+            } else {
+                r = try await session.run(sql: text)
+            }
             withAnimation(.djie) { result = r }
-            if history.first != text { history.insert(text, at: 0); history = Array(history.prefix(30)) }
-            // USE nama_db → ikuti di pohon
-            if let m = text.firstMatch(of: /^\s*use\s+[`\[]?([^`\]\s;]+)/.ignoresCase()) {
-                activeDatabase = String(m.1)
-                selectedDb = String(m.1)
+            let item = SqlHistoryItem(sql: text, db: target)
+            if history.first != item { history.insert(item, at: 0); history = Array(history.prefix(30)) }
+            // USE nama_db → ikuti di pohon (dan jadi target)
+            if let m = text.firstMatch(of: /^\s*use\s+(?:\[((?:[^\]]|\]\])+)\]|[`"]?([^`"\s;]+))/.ignoresCase()) {
+                let db = m.1.map { $0.replacingOccurrences(of: "]]", with: "]") } ?? m.2.map(String.init) ?? ""
+                activeDatabase = db
+                selectedDb = db
+                if usesSqlTarget {
+                    sqlTarget = db
+                    UserDefaults.standard.set(db, forKey: lastDbKey)
+                }
             }
             // Perubahan struktur → muat ulang pohon & data
             if text.range(of: #"^\s*(create|drop|alter|rename|truncate)"#, options: [.regularExpression, .caseInsensitive]) != nil {
@@ -481,6 +528,122 @@ final class DbWorkspace: Identifiable {
         } catch {
             withAnimation(.djie) { self.error = error.djieMessage }
         }
+    }
+
+    // MARK: Target database tab SQL
+
+    /// Target awal: database terakhir di koneksi ini, lalu database default koneksi (bukan database sistem).
+    private func defaultSqlTarget() -> String? {
+        func known(_ db: String?) -> String? {
+            guard let db else { return nil }
+            return databases.first { $0.caseInsensitiveCompare(db) == .orderedSame }
+        }
+        if let last = known(UserDefaults.standard.string(forKey: lastDbKey)) { return last }
+        let def = conn.database
+        let system = conn.engine.systemDatabases.contains { $0.caseInsensitiveCompare(def) == .orderedSame }
+        if !def.isEmpty && !system { return known(def) ?? def }
+        return nil
+    }
+
+    /// Database yang diklik di sidebar jadi target (prioritas tertinggi).
+    private func followSidebar(_ db: String) {
+        guard usesSqlTarget, sqlTarget != db || sqlTargetManual else { return }
+        sqlTarget = db
+        sqlTargetManual = false
+        targetNotice = nil
+        advice = nil
+        ensureTargetTables(db)
+    }
+
+    /// Pilih target. `manual` = dipilih user lewat dropdown/saran: tidak ditimpa deteksi otomatis.
+    func setSqlTarget(_ db: String?, manual: Bool) {
+        let db = db?.trimmingCharacters(in: .whitespaces)
+        sqlTarget = (db?.isEmpty ?? true) ? nil : db
+        sqlTargetManual = manual && sqlTarget != nil
+        targetNotice = nil
+        if let t = sqlTarget { ensureTargetTables(t) }
+        updateAdvice(apply: false)
+    }
+
+    /// Kembali ke mode otomatis (deteksi dari isi query boleh memindah target lagi).
+    func clearManualTarget() {
+        sqlTargetManual = false
+        updateAdvice()
+    }
+
+    /// Muat daftar database yang bisa diakses + tabel semuanya (async; UI tetap responsif).
+    func loadCatalog(force: Bool) async {
+        guard let s = session, !catalogLoading else { return }
+        catalogLoading = true
+        do { targetDatabases = try await s.accessibleDatabases() } catch { targetDatabases = databases }
+        // Target dulu, supaya autocomplete & deteksi untuk database terpilih cepat siap
+        if let t = sqlTarget, force || s.catalogTables(database: t).isEmpty { _ = try? await s.tablesIn(database: t) }
+        _ = try? await s.loadCatalog(force: force)
+        targetTablesCache = nil
+        targetTablesVersion += 1
+        catalogLoading = false
+        updateAdvice()
+    }
+
+    private func ensureTargetTables(_ db: String) {
+        guard let s = session, s.catalogTables(database: db).isEmpty else { return }
+        Task {
+            _ = try? await s.tablesIn(database: db)
+            targetTablesCache = nil
+            targetTablesVersion += 1
+        }
+    }
+
+    /// Saran tabel untuk kata yang sedang diketik: semua database yang sudah dimuat, database target
+    /// lebih dulu. Tabel bernama sama di beberapa database muncul sekali per database.
+    func searchTables(_ word: String) -> [CatalogHit] {
+        guard word.count >= 2 else { return [] }
+        if let s = session {
+            let hits = s.catalogSearch(word: word, current: sqlTarget, limit: 30)
+            if !hits.isEmpty { return hits }
+        }
+        let w = word.lowercased()
+        return targetTables()
+            .filter { $0.name.lowercased().contains(w) }
+            .sorted { ($0.name.lowercased().hasPrefix(w) ? 0 : 1, $0.name.count, $0.name.lowercased()) < ($1.name.lowercased().hasPrefix(w) ? 0 : 1, $1.name.count, $1.name.lowercased()) }
+            .prefix(30)
+            .map { CatalogHit(database: sqlTarget ?? "", schema: $0.schema, name: $0.name, isView: $0.isView, rows: $0.rows, duplicated: false) }
+    }
+
+    /// Tabel di database target (untuk autocomplete).
+    func targetTables() -> [DbTable] {
+        guard let s = session, let db = sqlTarget else { return [] }
+        if let c = targetTablesCache, c.db == db { return c.tables }
+        var t = s.catalogTables(database: db)
+        if t.isEmpty, let known = dbTables[db] { t = known }
+        if !t.isEmpty { targetTablesCache = (db, t) }
+        return t
+    }
+
+    /// Baca isi query lalu terapkan aturan target (setelah user berhenti mengetik & sebelum Jalankan).
+    /// `apply` = boleh memindah target otomatis.
+    func updateAdvice(apply: Bool = true) {
+        guard usesSqlTarget, let s = session else { return }
+        if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            advice = nil
+            targetNotice = nil
+            return
+        }
+        var a = s.sqlTarget(sql: query, current: sqlTarget, manual: sqlTargetManual)
+        if apply, let db = a.database {
+            if a.action == .autoSwitch, !a.isWrite, !sqlTargetManual, sqlTarget != db {
+                sqlTarget = db
+                targetNotice = L("Target diubah ke {} karena tabel {} ada di sana", db, a.table ?? "")
+                targetTablesCache = nil
+                ensureTargetTables(db)
+                a = s.sqlTarget(sql: query, current: sqlTarget, manual: sqlTargetManual)
+            } else if a.action == .explicit, sqlTarget == nil {
+                // Query menyebut database sendiri dan belum ada target: ikuti query
+                sqlTarget = db
+                ensureTargetTables(db)
+            }
+        }
+        withAnimation(.djieSnappy) { advice = a }
     }
 
     /// Hasil yang sedang tampil di tab aktif.

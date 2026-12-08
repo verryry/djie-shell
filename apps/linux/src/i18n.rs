@@ -150,7 +150,7 @@ fn matched(d: &Dict, s: &str) -> Option<String> {
 #[macro_export]
 macro_rules! tr {
     ($s:expr) => { $crate::i18n::tr($s) };
-    ($s:expr, $($a:expr),+ $(,)?) => { $crate::i18n::fill(&$crate::i18n::tr($s), &[$(($a).to_string()),+]) };
+    ($s:expr, $($a:expr),+ $(,)?) => { $crate::i18n::fill(&$crate::i18n::tr($s), &[$(format!("{}", $a)),+]) };
 }
 
 #[cfg(test)]

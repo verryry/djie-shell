@@ -96,14 +96,20 @@ final class DockerModel {
         }
     }
 
-    func startPolling() {
+    func startPolling(model: AppModel) {
         poller?.cancel()
         poller = Task { [weak self] in
             var tick = 0
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(4))
-                guard let self, self.connected, !Task.isCancelled else { continue }
+                guard let self, !Task.isCancelled, !self.loading else { continue }
                 tick += 1
+                // Docker belum siap (mis. Docker Desktop belum dijalankan): coba lagi diam-diam sampai tersambung.
+                if self.info == nil, self.error != nil {
+                    if self.connected { await self.refresh() } else if tick % 3 == 0 { await self.select(self.targetId, model: model) }
+                    continue
+                }
+                guard self.connected else { continue }
                 if tick % 3 == 0, let c = try? await self.client?.containers() { withAnimation(.djie) { self.containers = c } }
                 await self.refreshStats()
             }
@@ -193,13 +199,15 @@ struct DockerView: View {
             VStack(spacing: 0) {
                 ListHeader()
                 Divider().opacity(0.5)
-                if let e = docker.error {
+                if let e = docker.error, docker.info != nil {
                     ErrorBanner(text: e).padding(14)
                 }
                 ScrollView {
                     Group {
                         if docker.info == nil {
-                            if docker.loading {
+                            if let e = docker.error {
+                                DockerUnavailable(text: e, local: docker.targetId == nil)
+                            } else {
                                 HStack(spacing: 10) { ProgressView().controlSize(.small); Text(L("Menghubungkan ke Docker…")).foregroundStyle(.secondary) }
                                     .frame(maxWidth: .infinity).padding(.top, 80)
                             }
@@ -227,7 +235,7 @@ struct DockerView: View {
         .animation(.djie, value: docker.tab)
         .task {
             if !docker.connected && !docker.loading { await docker.select(docker.targetId, model: model) }
-            docker.startPolling()
+            docker.startPolling(model: model)
         }
         .onDisappear { docker.stopPolling() }
     }
@@ -239,12 +247,38 @@ private struct ErrorBanner: View {
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
             Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
-            Text(text).font(.callout).fixedSize(horizontal: false, vertical: true)
-            Spacer()
+            Text(text).font(.callout).lineLimit(4).frame(maxWidth: .infinity, alignment: .leading)
             Button(L("Coba lagi")) { Task { await model.docker.select(model.docker.targetId, model: model) } }.buttonStyle(SecondaryButtonStyle())
         }
         .padding(12)
         .background(Color.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: 10))
+    }
+}
+
+/// Docker tidak bisa dihubungi (mis. Docker Desktop / OrbStack belum jalan). Halaman mencoba lagi sendiri.
+private struct DockerUnavailable: View {
+    @Environment(AppModel.self) private var model
+    let text: String
+    let local: Bool
+    var body: some View {
+        VStack(spacing: 12) {
+            Image(systemName: "shippingbox")
+                .font(.system(size: 36, weight: .light))
+                .foregroundStyle(dockerBlue)
+            Text(local ? L("Docker belum berjalan") : L("Docker di server tidak bisa dihubungi"))
+                .font(.title3.bold())
+            Text(local ? L("Jalankan Docker Desktop atau OrbStack. Halaman ini tersambung sendiri begitu Docker siap.") : L("Halaman ini mencoba lagi secara berkala."))
+                .foregroundStyle(.secondary).multilineTextAlignment(.center)
+            Text(text)
+                .font(.system(size: 11, design: .monospaced)).foregroundStyle(.tertiary)
+                .multilineTextAlignment(.center).lineLimit(3).textSelection(.enabled)
+            Button(L("Coba lagi")) { Task { await model.docker.select(model.docker.targetId, model: model) } }
+                .buttonStyle(SecondaryButtonStyle())
+                .disabled(model.docker.loading)
+        }
+        .frame(maxWidth: 420)
+        .frame(maxWidth: .infinity)
+        .padding(.top, 70)
     }
 }
 

@@ -1,6 +1,6 @@
 [package]
 name = "djie-shell"
-version = "0.5.4"
+version = "0.5.6"
 edition = "2024"
 description = "Djie Shell untuk Linux (GTK4 + libadwaita + VTE)"
 license = "MIT"
@@ -14,10 +14,16 @@ path = "src/main.rs"
 djie-core = { path = "../../core" }
 gtk = { package = "gtk4", version = "0.10", features = ["v4_14"] }
 adw = { package = "libadwaita", version = "0.8", features = ["v1_5"] }
-vte = { package = "vte4", version = "0.9" }
+vte = { package = "vte4", version = "0.9", features = ["v0_72"] }
 uuid = { version = "1", features = ["v4"] }
 libc = "0.2"
 serde_json = "1"
+sha2 = "0.10"
+base64 = "0.22"
+reqwest = { version = "0.12", default-features = false, features = ["native-tls"] }
+oo7 = "0.7"
+getrandom = "0.3"
+tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros"] }
 
 [profile.release]
 lto = true

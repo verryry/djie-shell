@@ -151,7 +151,25 @@ internal sealed class DbWorkspace
 
     public string Query { get; set; } = "";
     public QueryResult? Result { get; private set; }
-    public List<string> History { get; } = [];
+    /// <summary>Riwayat query beserta database tempat dijalankan (null = database aktif sesi).</summary>
+    public List<SqlHistoryItem> History { get; } = [];
+    public sealed record SqlHistoryItem(string Sql, string? Db);
+
+    // Target database tab SQL (SQL Server, MySQL, MariaDB): ke mana query dijalankan
+    public bool UsesSqlTarget => Conn.Engine is DbEngine.Sqlserver or DbEngine.Mysql or DbEngine.Mariadb;
+    public string? SqlTarget { get; private set; }
+    /// <summary>Target dipilih sendiri lewat dropdown: deteksi otomatis hanya memberi saran.</summary>
+    public bool SqlTargetManual { get; private set; }
+    /// <summary>Database online yang bisa diakses (isi dropdown).</summary>
+    public List<string> TargetDatabases { get; private set; } = [];
+    public bool CatalogLoading { get; private set; }
+    public SqlTargetAdvice? Advice { get; private set; }
+    /// <summary>Info setelah target dipindah otomatis, mis. "Target diubah ke X karena tabel Y ada di sana".</summary>
+    public string? TargetNotice { get; private set; }
+    /// <summary>Perubahan kecil di bagian target tab SQL — UI cukup memperbarui bagian itu (editor tidak dibangun ulang).</summary>
+    public event Action? SqlTargetChanged;
+    private (string Db, DbTable[] Tables)? _targetTables;
+    private string LastDbKey => "db.lastDb." + Conn.Id;
 
     public bool Running { get; private set; }
     public string? Error { get; set; }
@@ -200,6 +218,11 @@ internal sealed class DbWorkspace
             {
                 await Toggle(a, true);
                 SelectedDb = a;
+            }
+            if (UsesSqlTarget)
+            {
+                SqlTarget = DefaultSqlTarget();
+                _ = LoadCatalog(false);
             }
             Raise();
         }
@@ -263,6 +286,7 @@ internal sealed class DbWorkspace
     public async Task Refresh()
     {
         if (_session == null) return;
+        if (UsesSqlTarget) _ = LoadCatalog(true);
         try { var dbs = (await _session.Databases()).ToList(); Databases = Conn.Engine == DbEngine.Sqlite ? ["main"] : dbs; } catch { }
         foreach (var db in Expanded.ToList()) await LoadTables(db);
         if (SelectedTable is { } t && CurrentTab == Tab.Browse) await LoadPage(t);
@@ -293,6 +317,7 @@ internal sealed class DbWorkspace
 
     public async Task SelectDatabase(string db)
     {
+        FollowSidebar(db);
         SelectedDb = db;
         SelectedTable = null;
         CurrentTab = Tab.Overview;
@@ -311,6 +336,7 @@ internal sealed class DbWorkspace
         {
             try { await UseDatabase(db); } catch (Exception e) { Error = Errors.Text(e); Raise(); return; }
         }
+        FollowSidebar(db);
         SelectedDb = db;
         SelectedTable = t;
         if (CurrentTab == Tab.Overview || (!Conn.Engine.SupportsStructure() && CurrentTab is Tab.Structure or Tab.Search)) CurrentTab = Tab.Browse;
@@ -574,15 +600,33 @@ internal sealed class DbWorkspace
     {
         var text = (sql ?? Query).Trim();
         if (_session == null || text.Length == 0 || Running) return;
+        // SQL Server/MySQL/MariaDB: selalu di database target, jangan diam-diam jalan di master / tanpa database
+        var target = UsesSqlTarget ? SqlTarget : null;
+        if (UsesSqlTarget && target == null) { Error = L.T("Pilih database target dulu"); Raise(); return; }
         Running = true; Error = null; Raise();
         try
         {
-            Result = await _session.Run(text);
+            Result = target != null ? await _session.RunIn(target, text) : await _session.Run(text);
+            if (target != null)
+            {
+                ActiveDatabase = target;
+                Settings.Set(LastDbKey, target);
+            }
+            if (History.FirstOrDefault() is not { } last || last.Sql != text || last.Db != target)
+            {
+                History.Insert(0, new SqlHistoryItem(text, target));
+                if (History.Count > 30) History.RemoveRange(30, History.Count - 30);
+            }
+            var m = Regex.Match(text, @"^\s*use\s+(?:\[((?:[^\]]|\]\])+)\]|[`""]?([^`""\s;]+))", RegexOptions.IgnoreCase);
+            if (m.Success)
+            {
+                var db = m.Groups[1].Success ? m.Groups[1].Value.Replace("]]", "]") : m.Groups[2].Value;
+                ActiveDatabase = db; SelectedDb = db;
+                if (UsesSqlTarget) { SqlTarget = db; Settings.Set(LastDbKey, db); }
+            }
+            // Sesudah target/USE diterapkan: tabel sumber dicari di database yang benar
             ResultEdits.Clear();
             await DetectResultSource(text, Result);
-            if (History.FirstOrDefault() != text) { History.Insert(0, text); if (History.Count > 30) History.RemoveRange(30, History.Count - 30); }
-            var m = Regex.Match(text, @"^\s*use\s+[`\[]?([^`\]\s;]+)", RegexOptions.IgnoreCase);
-            if (m.Success) { ActiveDatabase = m.Groups[1].Value; SelectedDb = m.Groups[1].Value; }
             if (Regex.IsMatch(text, @"^\s*(create|drop|alter|rename|truncate)", RegexOptions.IgnoreCase))
             {
                 Running = false;
@@ -594,6 +638,128 @@ internal sealed class DbWorkspace
         catch (Exception e) { Error = Errors.Text(e); }
         Running = false;
         Raise();
+    }
+
+    // MARK: Target database tab SQL
+
+    /// <summary>Target awal: database terakhir di koneksi ini, lalu database default koneksi (bukan database sistem).</summary>
+    private string? DefaultSqlTarget()
+    {
+        string? Known(string? db) => db == null ? null : Databases.FirstOrDefault(d => d.Equals(db, StringComparison.OrdinalIgnoreCase));
+        if (Known(Settings.Str(LastDbKey)) is { } last) return last;
+        var def = Conn.Database;
+        if (!string.IsNullOrEmpty(def) && !Conn.Engine.SystemDatabases().Contains(def, StringComparer.OrdinalIgnoreCase)) return Known(def) ?? def;
+        return null;
+    }
+
+    /// <summary>Database yang diklik di sidebar jadi target (prioritas tertinggi).</summary>
+    private void FollowSidebar(string db)
+    {
+        if (!UsesSqlTarget || (SqlTarget == db && !SqlTargetManual)) return;
+        SqlTarget = db;
+        SqlTargetManual = false;
+        TargetNotice = null;
+        Advice = null;
+        EnsureTargetTables(db);
+    }
+
+    /// <summary>Pilih target. <paramref name="manual"/> = dipilih user lewat dropdown/saran: tidak ditimpa deteksi otomatis.
+    /// <paramref name="notice"/> = info yang ditampilkan di atas editor (mis. alasan target dipindah).</summary>
+    public void SetSqlTarget(string? db, bool manual, string? notice = null)
+    {
+        SqlTarget = string.IsNullOrWhiteSpace(db) ? null : db;
+        SqlTargetManual = manual && SqlTarget != null;
+        TargetNotice = notice;
+        if (SqlTarget != null) EnsureTargetTables(SqlTarget);
+        UpdateAdvice(false);
+    }
+
+    /// <summary>Kembali ke mode otomatis (deteksi dari isi query boleh memindah target lagi).</summary>
+    public void ClearManualTarget()
+    {
+        SqlTargetManual = false;
+        UpdateAdvice(true);
+    }
+
+    /// <summary>Muat daftar database yang bisa diakses + tabel semuanya (async, tanpa membangun ulang halaman).</summary>
+    public async Task LoadCatalog(bool force)
+    {
+        if (_session is not { } s || CatalogLoading) return;
+        CatalogLoading = true;
+        SqlTargetChanged?.Invoke();
+        try
+        {
+            try { TargetDatabases = (await s.AccessibleDatabases()).ToList(); } catch { TargetDatabases = [.. Databases]; }
+            // Target dulu, supaya autocomplete & deteksi untuk database terpilih cepat siap
+            if (SqlTarget is { } t && (force || s.CatalogTables(t).Length == 0)) { try { await s.TablesIn(t); } catch { } }
+            await s.LoadCatalog(force);
+        }
+        catch { }
+        _targetTables = null;
+        CatalogLoading = false;
+        UpdateAdvice(true);
+    }
+
+    private async void EnsureTargetTables(string db)
+    {
+        if (_session is not { } s || s.CatalogTables(db).Length > 0) return;
+        try { await s.TablesIn(db); } catch { }
+        _targetTables = null;
+        SqlTargetChanged?.Invoke();
+    }
+
+    /// <summary>Tabel di database target (untuk autocomplete).</summary>
+    public DbTable[] TargetTables()
+    {
+        if (_session is not { } s || SqlTarget is not { } db) return [];
+        if (_targetTables is { } c && c.Db == db) return c.Tables;
+        var t = s.CatalogTables(db);
+        if (t.Length == 0 && DbTables.TryGetValue(db, out var known)) t = known;
+        if (t.Length > 0) _targetTables = (db, t);
+        return t;
+    }
+
+    /// <summary>Baca isi query lalu terapkan aturan target (dipanggil setelah user berhenti mengetik dan sebelum Run).
+    /// <paramref name="apply"/> = boleh memindah target otomatis.</summary>
+    public void UpdateAdvice(bool apply = true)
+    {
+        if (!UsesSqlTarget || _session is not { } s) return;
+        if (Query.Trim().Length == 0) { Advice = null; TargetNotice = null; SqlTargetChanged?.Invoke(); return; }
+        Advice = s.SqlTarget(Query, SqlTarget, SqlTargetManual);
+        if (apply && Advice is { } a && a.Database is { } db)
+        {
+            if (a.Action == SqlTargetAction.AutoSwitch && !a.IsWrite && !SqlTargetManual && SqlTarget != db)
+            {
+                SqlTarget = db;
+                TargetNotice = L.T("Target diubah ke {} karena tabel {} ada di sana", db, a.Table);
+                _targetTables = null;
+                EnsureTargetTables(db);
+                Advice = s.SqlTarget(Query, SqlTarget, SqlTargetManual);
+            }
+            // Query menyebut database sendiri dan belum ada target: ikuti query
+            else if (a.Action == SqlTargetAction.Explicit && SqlTarget == null)
+            {
+                SqlTarget = db;
+                EnsureTargetTables(db);
+            }
+        }
+        SqlTargetChanged?.Invoke();
+    }
+
+    /// <summary>Saran tabel untuk autocomplete: nama mengandung <paramref name="word"/> di semua database yang
+    /// sudah dimuat, database target lebih dulu. Tabel bernama sama di beberapa database muncul per database.</summary>
+    public CatalogHit[] SearchCatalog(string word, uint limit = 30)
+    {
+        if (!UsesSqlTarget || _session is not { } s || word.Length == 0) return [];
+        try { return s.CatalogSearch(word, SqlTarget, limit); } catch { return []; }
+    }
+
+    /// <summary>Tabel database yang sedang dibuka (autocomplete engine tanpa katalog lintas database).</summary>
+    public DbTable[] LocalTables()
+    {
+        if (UsesSqlTarget && TargetTables() is { Length: > 0 } t) return t;
+        var db = SelectedDb ?? ActiveDatabase;
+        return db != null && DbTables.TryGetValue(db, out var known) ? known : [];
     }
 
     public QueryResult? ShownResult => CurrentTab switch { Tab.Browse => Page, Tab.Structure => Structure, Tab.Sql => Result, _ => null };
